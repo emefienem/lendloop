@@ -1,6 +1,6 @@
 # LendLoop: Architecture and Implementation Plan
 
-Status: Phase 1, revised after review. No application code exists yet.
+Status: Phase 1 complete (second review incorporated). Phase 2 sets up the project; no business features yet.
 
 ## 1. System
 
@@ -93,9 +93,11 @@ Every function goes through `requireUser`, `requireAdmin`, `requireToolOwner` or
 2. Load the request, then its tool.
 3. Require `tool.ownerId === caller._id`, otherwise return the same "not found" error as for a missing record.
 4. Require status `pending`, a tool that is not archived, and no overlapping loan.
-5. Insert the loan, update the request, decline other overlapping pending requests, and write the audit log and outbox events.
+5. Insert the loan and mark the request `approved`.
+6. Decline every other pending request for the same tool whose dates overlap. Each one gets its own `request.declined` audit record (actor = owner, `reason: "superseded"`, `supersededBy` = the approved request ID) and its own `request.declined` outbox event, exactly as a manual decline would.
+7. Write the `request.approved` audit record and outbox event.
 
-All of step 1 to 5 is one mutation. Convex mutations are serializable transactions, so two concurrent approvals cannot both pass the overlap check.
+Steps 1 to 7 are one mutation. Convex mutations are serializable transactions with optimistic concurrency: if two approvals for overlapping dates run at once, both read the tool's loans, one commits, and the other is retried against the new state, where it fails the overlap check (or finds its own request already auto-declined). Either everything in steps 5 to 7 happens or none of it does.
 
 Public data comes from one query that returns only `{ name, category }`, enforced by a return validator.
 
@@ -103,9 +105,9 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 
 - Dates are `YYYY-MM-DD` calendar dates. "Today" comes from one `APP_TIMEZONE` setting (default `Africa/Lagos`).
 - `end > start`, both days inclusive. Ranges overlap when `A.start <= B.end && B.start <= A.end`.
-- A loan is overdue from the day after its due date. An unreturned overdue loan blocks new requests and approvals.
-- Different borrowers may hold overlapping *pending* requests. One borrower may not.
-- Borrowers may cancel pending requests, or approved ones before the start date (which cancels the loan).
+- **Overdue is derived, never decided by a job.** One pure function is the source of truth: `isOverdue(loan, today) = loan.returnedAt === undefined && loan.status is active or overdue && today > loan.dueDate`. Every rule that cares (reminder eligibility, the claim recheck, blocking approvals, UI badges) calls it. The stored `overdue` status is a projection written by the daily cron so the `by_status_due` index and the admin view can find these loans cheaply; if the cron has not run, behaviour is unchanged. An unreturned overdue loan blocks new requests and approvals for that tool.
+- **Duplicate requests:** the same borrower may not hold two *pending* requests for the same tool with overlapping dates. Non-overlapping pending requests from the same borrower are allowed, and different borrowers may hold overlapping pending requests (the owner chooses; approval declines the rest, see section 4). No broader restriction is imposed, because none is needed to protect an invariant.
+- Borrowers may cancel pending requests, or approved ones before the start date. Cancelling an approved request also cancels its loan (`cancelled`), and triggers the notification handling in section 6.
 - Only the lender marks a return. Repeating it does nothing.
 - Name and category are locked while a request is pending or a loan is outstanding. Condition is locked while a loan is outstanding. Description stays editable; each loan keeps a snapshot.
 - Deleting a listing archives it, blocked by pending requests or outstanding loans.
@@ -129,9 +131,38 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - A claim is accepted from `pending` or `dispatching`, because n8n can call back before the dispatcher records its send.
 - Each claim issues a new `claimToken`. A result carrying an old token is rejected.
 
-**Three separate controls:** signature (authentic and unaltered; `crypto.subtle.verify` in Convex, `timingSafeEqual` in n8n), timestamp (5-minute window each way), and the claim ledger (no logical event processed twice). The signature covers `timestamp.rawBody`, with a separate secret per direction. Phase 9 tests that n8n verifies the exact bytes Convex signed.
+**Callback checks.** `claim` and `recordResult` each run as one mutation and check all of the following; any failure rejects the call without writing:
 
-**Reminders.** n8n fetches overdue loans daily, then claims each with key `loanId:overdue:date`. The claim mutation rechecks that the loan is unreturned and past due. Events pulled this way are not pushed by the dispatcher.
+| Check | `claim` | `recordResult` |
+|---|---|---|
+| Event exists (by event ID / idempotency key) | yes | yes |
+| Event type equals the type in the signed body | yes | yes |
+| Current status | `pending`, `dispatching`, or `claimed` with an expired lease | `claimed` |
+| Claim token | issues a fresh one | must equal the stored token |
+| Lease | — | `leaseUntil > now` |
+| Business recheck (request still in the notified state; loan still unreturned and overdue) | yes, else event becomes `cancelled` | — |
+
+A worker whose lease expired holds a token that a later claim has replaced, or a lease that is past, so it can never overwrite a newer claim. `completed`, `cancelled` and `failed` are terminal for callbacks; only an admin retry (which resets to `pending` and is audited) leaves `failed`. A rejected late result is logged with its error code so the duplicate send is visible.
+
+**Lease recovery.** The dispatcher cron also scans `by_status_lease` for `dispatching` or `claimed` events whose lease has passed and moves them back to `pending` with the next backoff, counting the attempt. Recovery is the same path as a normal retry.
+
+**Dispatcher idempotency.** Events are created only by the business mutation that causes them, with a deterministic key (`request:<id>:<type>`, `loan:<id>:overdue:<date>`), and the insert is skipped if the key already exists. The dispatcher only changes the status of existing rows, so running it twice (or concurrently) cannot create a logical event; at worst it sends the same event again, which the claim ledger absorbs.
+
+**Cancellation before start.** When an approved request is cancelled before its start date, the same mutation:
+
+1. Moves the `request.approved` event to `cancelled` if it is `pending`, `dispatching` or `claimed`. A claimed worker's result is then rejected, and the mock sink's recheck refuses to record it.
+2. Always enqueues a `request.cancelled` event, whether or not the approval was already delivered, so a borrower who saw "approved" also learns it was cancelled.
+
+**Three separate controls:** signature (authentic and unaltered; `crypto.subtle.verify` in Convex, `timingSafeEqual` in n8n), timestamp (5-minute window each way), and the claim ledger (no logical event processed twice). The signature covers `timestamp + "." + rawBody`, with a separate secret per direction.
+
+**Exact bytes.** Signatures are over bytes, not over JSON values, because parsing and re-serialising can change key order, whitespace and number formatting.
+
+- *Convex to n8n:* the action calls `JSON.stringify` once, signs that string, and sends the same string as the body. Nothing re-serialises it.
+- *n8n receiving:* the Webhook node has the **Raw Body** option on, so the untouched request bytes arrive as binary data. A Code node reads them with `this.helpers.getBinaryDataBuffer`, computes the HMAC over `timestamp + "." + bytes` with Node's `crypto` (allowed via `NODE_FUNCTION_ALLOW_BUILTIN=crypto`), compares with `timingSafeEqual`, checks the timestamp window, and only then parses the JSON. The parsed `body` field n8n also provides is never used for verification.
+- *n8n to Convex:* the Code node builds the JSON string once, signs it, and the HTTP Request node sends that string as a raw body. Convex reads `await request.text()`, verifies, then parses.
+- *Tested:* a unit test signs a body whose key order and spacing differ from `JSON.stringify(JSON.parse(body))` and checks that verifying the re-serialised form fails, proving the raw bytes are what is checked. The live script in Phase 9 sends such a body to the running n8n webhook and expects acceptance, then sends a one-byte change and expects rejection.
+
+**Reminders.** n8n fetches overdue loans daily (selected with `isOverdue`, not by stored status), then claims each with key `loan:<id>:overdue:<date>`. The claim mutation rechecks `isOverdue`; a returned loan is never claimed. Events pulled this way are not pushed by the dispatcher.
 
 **Limits of the guarantee.** A return can still happen between a claim and an external send, and a crash between sending and recording can cause a second send. The mock sink is a Convex mutation that rechecks the loan and dedupes by key in one transaction, so neither happens there. A real email provider would need its own idempotency support to narrow the second risk.
 
@@ -145,8 +176,17 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - Rate limits on request creation and the webhook endpoints. The public list is size-bounded; per-visitor limiting would need an edge layer.
 - Admin removals, trust changes and event retries are audited. The first-admin bootstrap is documented.
 - Argument validators and length limits (description, message), plain-text rendering, security headers, no secrets in code, logs or exported workflows.
-- Unit: dates, transitions, keys, HMAC.
-- Integration (convex-test): every ownership and admin boundary, overlaps, repeated operations.
+- Unit: dates, `isOverdue`, transitions, keys, HMAC (including the raw-bytes test in section 6).
+- Integration (convex-test): every ownership and admin boundary, overlaps, repeated operations, plus these specific cases:
+  - Two conflicting approvals started together with `Promise.all`: exactly one succeeds, one loan exists, the other request ends `declined`.
+  - Approval auto-declines overlapping pending requests and creates one audit record and one outbox event per declined request.
+  - A result carrying an old claim token is rejected and does not change the event.
+  - An expired lease returns the event to `pending`; the old worker's late result is rejected; a new claim succeeds.
+  - Cancelling an approved request before its start cancels an undelivered approval event and enqueues a cancellation event; when the approval was already completed, the cancellation event is still enqueued.
+  - Returned loans are excluded from the overdue list and their claim is refused.
+  - A reminder is claimed, the loan is returned, then the mock sink refuses to record the reminder.
+  - Running the dispatcher twice creates no extra events and sends nothing new once events are claimed.
+- *Concurrency caveat:* convex-test runs mutations in-process and may serialise them, so the `Promise.all` test proves the invariant holds for either ordering, not that real OCC retries work. The live script repeats the double approval against the local Convex backend to cover that.
 - Live: a script that sends valid, invalid, expired and replayed requests to the running n8n and Convex.
 - E2E (Playwright): the critical flows, using Clerk test users.
 
@@ -160,7 +200,7 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 | 4 Authorization helpers | User row created; helper tests pass |
 | 5 Tools and public list | Two accounts; no private fields on the public page |
 | 6 Requests | Own-tool and bad-date requests rejected |
-| 7 Loans | Overlap and double-return tests pass |
+| 7 Loans | Overlap, concurrent-approval and double-return tests pass |
 | 8 Admin | Normal user is refused by the backend |
 | 9 HMAC | Bad and expired signatures rejected live |
 | 10 Notifications | Event makes the round trip; survives n8n being stopped |
