@@ -20,31 +20,44 @@ Outbound webhooks are sent by a Convex **internal action**. Convex HTTP actions 
 
 **Local setup:** a local Convex deployment (API on 3210, HTTP actions on 3211) with n8n in Docker on 5678. Convex calls `localhost:5678`; n8n calls `host.docker.internal:3211`. No tunnel should be needed (tested in Phase 9). Docker Desktop (macOS, Windows) provides `host.docker.internal`; on Linux, Compose adds `extra_hosts: host.docker.internal:host-gateway`. If the local backend listens only on loopback, Linux will need host networking instead. A cloud Convex deployment could not reach n8n on a laptop without one.
 
-## 2. Versions (npm, 28 Dec 2026)
+## 2. Versions (installed and verified in Phase 2, 28 Dec 2026)
 
-| Package | Use | Note |
-|---|---|---|
-| Node | 22.12+ | |
-| next / react | 16.5 / 19.3 | Route protection lives in `proxy.ts` |
-| convex | 1.52 | |
-| @clerk/nextjs | 7.15 | |
-| tailwindcss | 4.3 | With shadcn/ui (Radix) for accessible components |
-| typescript | **6.0.x** | Latest is 7.1; typescript-eslint supports only below 6.1 |
-| eslint | 9.x or 10.x | `eslint-config-next` 16.5 accepts `>=9`; pick at install, after a lint run |
-| vitest, convex-test, Playwright | tests | |
-| n8n | pinned image tag | Chosen and tested in Phase 9 |
-| Docker Compose | 5.1 (standalone) | This machine has `docker-compose`, not the `docker compose` plugin; the README shows both |
+Exact versions are in `package-lock.json`; this table records why each was chosen.
+
+| Package                                 | Installed                      | Note                                                                                                                                                                                                |
+| --------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Node                                    | 22.17 (`>=22.12`)              | Vitest 5 needs `^22.12`                                                                                                                                                                             |
+| next / react / react-dom                | 16.5.3 / 19.3.1 / 19.3.1       | Route protection lives in `proxy.ts`                                                                                                                                                                |
+| convex                                  | 1.52.0                         | Peer range covers React 19.3                                                                                                                                                                        |
+| @clerk/nextjs                           | 7.15.3                         | Peer range covers Next 16.5 and React 19.3                                                                                                                                                          |
+| tailwindcss                             | 4.3.3                          | Version chosen by `create-next-app` 16.5.3, with `@tailwindcss/turbopack`                                                                                                                           |
+| shadcn/ui                               | CLI 4.24.1, `radix-nova` style | Radix primitives; `cn` package for class merging; CLI is a dev dependency (only its CSS is imported)                                                                                                |
+| typescript                              | 6.0.3                          | 7.1 is newer, but typescript-eslint 8.78 requires `<6.1`                                                                                                                                            |
+| eslint                                  | 9.39.5                         | ESLint 10's dependencies (`hashery`, `hookified`) require Node `>=22.18`; 9.x runs on 22.17 with no engine warnings                                                                                 |
+| typescript-eslint                       | 8.78.0                         | Type-aware rules (`no-floating-promises`, `no-misused-promises`)                                                                                                                                    |
+| @convex-dev/eslint-plugin               | 6.0.1                          | `require-args-validator` and `require-access-control` as errors. Its pinned typescript-eslint 8.58 pulled a vulnerable `minimatch`; an npm `overrides` entry aligns it to 8.78.0 (0 audit findings) |
+| vitest / convex-test / @edge-runtime/vm | 5.1.2 / 0.0.76 / 5.0.0         | `unit` (node) and `integration` (edge-runtime) projects                                                                                                                                             |
+| @playwright/test                        | 1.66.1                         |                                                                                                                                                                                                     |
+| prettier                                | 3.10.3                         |                                                                                                                                                                                                     |
+| n8n                                     | pinned image tag               | Chosen and tested in Phase 9                                                                                                                                                                        |
+| Docker Compose                          | 5.1.4 (standalone)             | This machine has `docker-compose`, not the `docker compose` plugin; the README shows both                                                                                                           |
+
+**Setup decisions.**
+
+- _Cache Components off._ `create-next-app` 16.5 enables `cacheComponents` and `partialPrefetching`. LendLoop reads data through Convex's reactive client, so server caching adds Suspense and dynamic-rendering constraints around Clerk with no benefit. Both are off.
+- _Typecheck runs `next typegen` first,_ because `LayoutProps`/`PageProps` are generated globals; a clean clone would otherwise fail.
+- _Convex functions are type-checked separately_ with `convex/tsconfig.json`, which has the same strict flags as the app.
 
 ## 3. Schema
 
-| Table | Key fields | Indexes |
-|---|---|---|
-| users | tokenIdentifier, email, name, role, isTrusted | by_token |
-| tools | ownerId, name, category, condition, description, isLendingEnabled, archivedAt | by_owner, by_listed_category |
-| borrowRequests | toolId, ownerId, borrowerId, startDate, endDate, message, status, decidedAt | by_borrower, by_owner_status, by_tool_status |
-| loans | toolId, lenderId, borrowerId, requestId, toolSnapshot, startDate, dueDate, returnedAt, status | by_tool_status, by_status_due, by_lender, by_borrower |
-| automationEvents | key, type, requestId, loanId, status, attempts, createdAt, updatedAt, nextAttemptAt, leaseUntil, claimToken, executionId, completedAt, lastErrorCode | by_key, by_status_next, by_status_lease |
-| auditLogs | actorId, action, targetType, targetId, metadata | by_target |
+| Table            | Key fields                                                                                                                                           | Indexes                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| users            | tokenIdentifier, email, name, role, isTrusted                                                                                                        | by_token                                              |
+| tools            | ownerId, name, category, condition, description, isLendingEnabled, archivedAt                                                                        | by_owner, by_listed_category                          |
+| borrowRequests   | toolId, ownerId, borrowerId, startDate, endDate, message, status, decidedAt                                                                          | by_borrower, by_owner_status, by_tool_status          |
+| loans            | toolId, lenderId, borrowerId, requestId, toolSnapshot, startDate, dueDate, returnedAt, status                                                        | by_tool_status, by_status_due, by_lender, by_borrower |
+| automationEvents | key, type, requestId, loanId, status, attempts, createdAt, updatedAt, nextAttemptAt, leaseUntil, claimToken, executionId, completedAt, lastErrorCode | by_key, by_status_next, by_status_lease               |
+| auditLogs        | actorId, action, targetType, targetId, metadata                                                                                                      | by_target                                             |
 
 `ownerId` on a request is copied from the tool by the server, never accepted from the client.
 
@@ -56,15 +69,15 @@ Outbound webhooks are sent by a Convex **internal action**. Convex HTTP actions 
 
 Every public function takes validated IDs only; caller identity, owner and borrower IDs are derived on the server.
 
-| Module | Public (authenticated unless noted) | Internal |
-|---|---|---|
-| `users` | `ensure`, `me` | `promoteToAdmin` (CLI only) |
-| `tools` | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive` | |
-| `requests` | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get` | |
-| `loans` | `mine`, `get`, `markReturned` | `markOverdue` (daily cron) |
-| `admin` | `listLoans`, `searchTools`, `removeTool`, `setTrusted`, `listEvents`, `retryEvent` | |
-| `automation` | | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
-| `http` | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n) | |
+| Module       | Public (authenticated unless noted)                                                                                                | Internal                                                                                                       |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `users`      | `ensure`, `me`                                                                                                                     | `promoteToAdmin` (CLI only)                                                                                    |
+| `tools`      | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive`      |                                                                                                                |
+| `requests`   | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get`                                                                |                                                                                                                |
+| `loans`      | `mine`, `get`, `markReturned`                                                                                                      | `markOverdue` (daily cron)                                                                                     |
+| `admin`      | `listLoans`, `searchTools`, `removeTool`, `setTrusted`, `listEvents`, `retryEvent`                                                 |                                                                                                                |
+| `automation` |                                                                                                                                    | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
+| `http`       | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n) |                                                                                                                |
 
 `lib/` inside `convex/` holds the authorization helpers, date logic, status transitions, idempotency keys and HMAC code, all pure and unit-tested.
 
@@ -106,7 +119,7 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - Dates are `YYYY-MM-DD` calendar dates. "Today" comes from one `APP_TIMEZONE` setting (default `Africa/Lagos`).
 - `end > start`, both days inclusive. Ranges overlap when `A.start <= B.end && B.start <= A.end`.
 - **Overdue is derived, never decided by a job.** One pure function is the source of truth: `isOverdue(loan, today) = loan.returnedAt === undefined && loan.status is active or overdue && today > loan.dueDate`. Every rule that cares (reminder eligibility, the claim recheck, blocking approvals, UI badges) calls it. The stored `overdue` status is a projection written by the daily cron so the `by_status_due` index and the admin view can find these loans cheaply; if the cron has not run, behaviour is unchanged. An unreturned overdue loan blocks new requests and approvals for that tool.
-- **Duplicate requests:** the same borrower may not hold two *pending* requests for the same tool with overlapping dates. Non-overlapping pending requests from the same borrower are allowed, and different borrowers may hold overlapping pending requests (the owner chooses; approval declines the rest, see section 4). No broader restriction is imposed, because none is needed to protect an invariant.
+- **Duplicate requests:** the same borrower may not hold two _pending_ requests for the same tool with overlapping dates. Non-overlapping pending requests from the same borrower are allowed, and different borrowers may hold overlapping pending requests (the owner chooses; approval declines the rest, see section 4). No broader restriction is imposed, because none is needed to protect an invariant.
 - Borrowers may cancel pending requests, or approved ones before the start date. Cancelling an approved request also cancels its loan (`cancelled`), and triggers the notification handling in section 6.
 - Only the lender marks a return. Repeating it does nothing.
 - Name and category are locked while a request is pending or a loan is outstanding. Condition is locked while a loan is outstanding. Description stays editable; each loan keeps a snapshot.
@@ -118,14 +131,14 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 
 **Outbox.** The state change and its `automationEvents` row commit together. A scheduled dispatcher runs every minute, takes a bounded batch of eligible events and sends them. An immediate scheduled send may speed this up, but delivery does not depend on it.
 
-| Status | Meaning | Recovery |
-|---|---|---|
-| pending | Waiting; `nextAttemptAt` controls backoff | Dispatcher picks it up |
+| Status      | Meaning                                    | Recovery                           |
+| ----------- | ------------------------------------------ | ---------------------------------- |
+| pending     | Waiting; `nextAttemptAt` controls backoff  | Dispatcher picks it up             |
 | dispatching | Convex is delivering to n8n, under a lease | Lease expiry returns it to pending |
-| claimed | n8n holds the lease and is notifying | Lease expiry returns it to pending |
-| completed | Result recorded | Final |
-| cancelled | No longer applies (e.g. loan returned) | Final |
-| failed | 5 attempts used, or a permanent error | Admin retry |
+| claimed     | n8n holds the lease and is notifying       | Lease expiry returns it to pending |
+| completed   | Result recorded                            | Final                              |
+| cancelled   | No longer applies (e.g. loan returned)     | Final                              |
+| failed      | 5 attempts used, or a permanent error      | Admin retry                        |
 
 - There is no separate "processing" state: a live claim already means that.
 - A claim is accepted from `pending` or `dispatching`, because n8n can call back before the dispatcher records its send.
@@ -133,14 +146,14 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 
 **Callback checks.** `claim` and `recordResult` each run as one mutation and check all of the following; any failure rejects the call without writing:
 
-| Check | `claim` | `recordResult` |
-|---|---|---|
-| Event exists (by event ID / idempotency key) | yes | yes |
-| Event type equals the type in the signed body | yes | yes |
-| Current status | `pending`, `dispatching`, or `claimed` with an expired lease | `claimed` |
-| Claim token | issues a fresh one | must equal the stored token |
-| Lease | — | `leaseUntil > now` |
-| Business recheck (request still in the notified state; loan still unreturned and overdue) | yes, else event becomes `cancelled` | — |
+| Check                                                                                     | `claim`                                                      | `recordResult`              |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------- |
+| Event exists (by event ID / idempotency key)                                              | yes                                                          | yes                         |
+| Event type equals the type in the signed body                                             | yes                                                          | yes                         |
+| Current status                                                                            | `pending`, `dispatching`, or `claimed` with an expired lease | `claimed`                   |
+| Claim token                                                                               | issues a fresh one                                           | must equal the stored token |
+| Lease                                                                                     | —                                                            | `leaseUntil > now`          |
+| Business recheck (request still in the notified state; loan still unreturned and overdue) | yes, else event becomes `cancelled`                          | —                           |
 
 A worker whose lease expired holds a token that a later claim has replaced, or a lease that is past, so it can never overwrite a newer claim. `completed`, `cancelled` and `failed` are terminal for callbacks; only an admin retry (which resets to `pending` and is audited) leaves `failed`. A rejected late result is logged with its error code so the duplicate send is visible.
 
@@ -157,10 +170,10 @@ A worker whose lease expired holds a token that a later claim has replaced, or a
 
 **Exact bytes.** Signatures are over bytes, not over JSON values, because parsing and re-serialising can change key order, whitespace and number formatting.
 
-- *Convex to n8n:* the action calls `JSON.stringify` once, signs that string, and sends the same string as the body. Nothing re-serialises it.
-- *n8n receiving:* the Webhook node has the **Raw Body** option on, so the untouched request bytes arrive as binary data. A Code node reads them with `this.helpers.getBinaryDataBuffer`, computes the HMAC over `timestamp + "." + bytes` with Node's `crypto` (allowed via `NODE_FUNCTION_ALLOW_BUILTIN=crypto`), compares with `timingSafeEqual`, checks the timestamp window, and only then parses the JSON. The parsed `body` field n8n also provides is never used for verification.
-- *n8n to Convex:* the Code node builds the JSON string once, signs it, and the HTTP Request node sends that string as a raw body. Convex reads `await request.text()`, verifies, then parses.
-- *Tested:* a unit test signs a body whose key order and spacing differ from `JSON.stringify(JSON.parse(body))` and checks that verifying the re-serialised form fails, proving the raw bytes are what is checked. The live script in Phase 9 sends such a body to the running n8n webhook and expects acceptance, then sends a one-byte change and expects rejection.
+- _Convex to n8n:_ the action calls `JSON.stringify` once, signs that string, and sends the same string as the body. Nothing re-serialises it.
+- _n8n receiving:_ the Webhook node has the **Raw Body** option on, so the untouched request bytes arrive as binary data. A Code node reads them with `this.helpers.getBinaryDataBuffer`, computes the HMAC over `timestamp + "." + bytes` with Node's `crypto` (allowed via `NODE_FUNCTION_ALLOW_BUILTIN=crypto`), compares with `timingSafeEqual`, checks the timestamp window, and only then parses the JSON. The parsed `body` field n8n also provides is never used for verification.
+- _n8n to Convex:_ the Code node builds the JSON string once, signs it, and the HTTP Request node sends that string as a raw body. Convex reads `await request.text()`, verifies, then parses.
+- _Tested:_ a unit test signs a body whose key order and spacing differ from `JSON.stringify(JSON.parse(body))` and checks that verifying the re-serialised form fails, proving the raw bytes are what is checked. The live script in Phase 9 sends such a body to the running n8n webhook and expects acceptance, then sends a one-byte change and expects rejection.
 
 **Reminders.** n8n fetches overdue loans daily (selected with `isOverdue`, not by stored status), then claims each with key `loan:<id>:overdue:<date>`. The claim mutation rechecks `isOverdue`; a returned loan is never claimed. Events pulled this way are not pushed by the dispatcher.
 
@@ -186,27 +199,27 @@ A worker whose lease expired holds a token that a later claim has replaced, or a
   - Returned loans are excluded from the overdue list and their claim is refused.
   - A reminder is claimed, the loan is returned, then the mock sink refuses to record the reminder.
   - Running the dispatcher twice creates no extra events and sends nothing new once events are claimed.
-- *Concurrency caveat:* convex-test runs mutations in-process and may serialise them, so the `Promise.all` test proves the invariant holds for either ordering, not that real OCC retries work. The live script repeats the double approval against the local Convex backend to cover that.
+- _Concurrency caveat:_ convex-test runs mutations in-process and may serialise them, so the `Promise.all` test proves the invariant holds for either ordering, not that real OCC retries work. The live script repeats the double approval against the local Convex backend to cover that.
 - Live: a script that sends valid, invalid, expired and replayed requests to the running n8n and Convex.
 - E2E (Playwright): the critical flows, using Clerk test users.
 
 ## 8. Phases and verification gates
 
-| Phase | You verify before we continue |
-|---|---|
-| 1 Architecture | Rules in section 5 |
-| 2 Setup | Install, typecheck, lint and build pass |
-| 3 Schema and Clerk | Sign in works; Convex sees the identity |
-| 4 Authorization helpers | User row created; helper tests pass |
-| 5 Tools and public list | Two accounts; no private fields on the public page |
-| 6 Requests | Own-tool and bad-date requests rejected |
-| 7 Loans | Overlap, concurrent-approval and double-return tests pass |
-| 8 Admin | Normal user is refused by the backend |
-| 9 HMAC | Bad and expired signatures rejected live |
-| 10 Notifications | Event makes the round trip; survives n8n being stopped |
-| 11 Reminders | Running twice gives one reminder; returned loans get none |
-| 12 Error handling | A forced failure is visible and retryable |
-| 13 UI and accessibility | Keyboard and mobile pass |
-| 14 Tests | Full suite output |
-| 15 Docs and Docker | Clean clone runs from the README |
-| 16 Security review and PR | Secret scan, diff review, PR opened |
+| Phase                     | You verify before we continue                             |
+| ------------------------- | --------------------------------------------------------- |
+| 1 Architecture            | Rules in section 5                                        |
+| 2 Setup                   | Install, typecheck, lint and build pass                   |
+| 3 Schema and Clerk        | Sign in works; Convex sees the identity                   |
+| 4 Authorization helpers   | User row created; helper tests pass                       |
+| 5 Tools and public list   | Two accounts; no private fields on the public page        |
+| 6 Requests                | Own-tool and bad-date requests rejected                   |
+| 7 Loans                   | Overlap, concurrent-approval and double-return tests pass |
+| 8 Admin                   | Normal user is refused by the backend                     |
+| 9 HMAC                    | Bad and expired signatures rejected live                  |
+| 10 Notifications          | Event makes the round trip; survives n8n being stopped    |
+| 11 Reminders              | Running twice gives one reminder; returned loans get none |
+| 12 Error handling         | A forced failure is visible and retryable                 |
+| 13 UI and accessibility   | Keyboard and mobile pass                                  |
+| 14 Tests                  | Full suite output                                         |
+| 15 Docs and Docker        | Clean clone runs from the README                          |
+| 16 Security review and PR | Secret scan, diff review, PR opened                       |
