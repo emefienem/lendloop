@@ -96,7 +96,24 @@ Workflow names in n8n: `lendloop-request-notification`, `lendloop-overdue-remind
 
 ## 4. Authentication and authorization
 
-Clerk issues a JWT, and Convex verifies it (`convex/auth.config.ts`). A `users.ensure` mutation provisions the user from the verified identity. It takes no role, ID or email arguments. The first admin is promoted by an internal mutation run from the CLI.
+Clerk issues a session token, and Convex verifies it (`convex/auth.config.ts`). Clerk's Convex integration sets the session token's `aud` to `convex`, so `ConvexProviderWithClerk` sends the session token itself; there is no separate `convex` JWT template. A `users.ensure` mutation provisions the user from the verified identity. It takes no role, ID or email arguments. The first admin is promoted by an internal mutation run from the CLI.
+
+**Required session-token claims.** Clerk's default session token carries no profile data (only `sub`, `sid`, `iss`, `azp`, `aud`, `fva`, `sts`, `v` and timestamps). LendLoop needs exactly three more, added in the Clerk dashboard under _Sessions → Customize session token_:
+
+```json
+{
+  "name": "{{user.full_name}}",
+  "email": "{{user.primary_email_address}}",
+  "email_verified": "{{user.email_verified}}"
+}
+```
+
+Convex maps these standard claims to `identity.name`, `identity.email` and `identity.emailVerified`. They are signed by Clerk, so the browser cannot alter them. Notes:
+
+- Clerk documents `{{user.email_verified}}` as "whether the user has a verified email address", not specifically the primary one, and lists no shortcode for the primary address alone. For a user with one address (the Google sign-in case) the two agree. Users with several addresses could in principle have a verified secondary and an unverified primary; if that matters, Phase 4 can confirm the primary address's status from Clerk's Backend API when provisioning the user.
+- Claims refresh with the token (about every 60 seconds), so a profile change can take up to a minute to reach Convex.
+- Custom claims share a 1.2 KB cookie budget; three short strings stay well within it. Avatars, phone numbers and organisations are deliberately not added.
+- A missing claim is reported as missing (`null`), never as `false`.
 
 Every function goes through `requireUser`, `requireAdmin`, `requireToolOwner` or `requireLoanParticipant`.
 
