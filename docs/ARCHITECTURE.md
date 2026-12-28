@@ -30,9 +30,10 @@ Outbound webhooks are sent by a Convex **internal action**. Convex HTTP actions 
 | @clerk/nextjs | 7.15 | |
 | tailwindcss | 4.3 | With shadcn/ui (Radix) for accessible components |
 | typescript | **6.0.x** | Latest is 7.1; typescript-eslint supports only below 6.1 |
-| eslint | **9.x** | Held back for Next plugin compatibility; recheck at install |
+| eslint | 9.x or 10.x | `eslint-config-next` 16.5 accepts `>=9`; pick at install, after a lint run |
 | vitest, convex-test, Playwright | tests | |
 | n8n | pinned image tag | Chosen and tested in Phase 9 |
+| Docker Compose | 5.1 (standalone) | This machine has `docker-compose`, not the `docker compose` plugin; the README shows both |
 
 ## 3. Schema
 
@@ -50,6 +51,35 @@ Outbound webhooks are sent by a Convex **internal action**. Convex HTTP actions 
 **Availability** is calculated, not stored: not archived, lending enabled, and no outstanding loan covering the dates. `isLendingEnabled` is the owner's switch.
 
 **Loan status:** `active` means an approved loan that is not yet closed, not that the borrower already holds the tool. The spec also requires `overdue`, so a daily job sets it, but no rule depends on that job having run. "Upcoming", "Ongoing" and "Overdue" are derived from the dates. `active` and `overdue` both count as outstanding.
+
+## 3a. Convex functions and HTTP endpoints
+
+Every public function takes validated IDs only; caller identity, owner and borrower IDs are derived on the server.
+
+| Module | Public (authenticated unless noted) | Internal |
+|---|---|---|
+| `users` | `ensure`, `me` | `promoteToAdmin` (CLI only) |
+| `tools` | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive` | |
+| `requests` | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get` | |
+| `loans` | `mine`, `get`, `markReturned` | `markOverdue` (daily cron) |
+| `admin` | `listLoans`, `searchTools`, `removeTool`, `setTrusted`, `listEvents`, `retryEvent` | |
+| `automation` | | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
+| `http` | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n) | |
+
+`lib/` inside `convex/` holds the authorization helpers, date logic, status transitions, idempotency keys and HMAC code, all pure and unit-tested.
+
+## 3b. Repository layout
+
+```
+app/(public)  app/(app)/{dashboard,tools,listings,requests,incoming,loans,account}  app/(app)/admin
+components/{ui,layout,tools,requests,loans,admin}
+convex/{schema,users,tools,requests,loans,admin,automation,http,crons}.ts  convex/lib/
+lib/  (client-side formatting and shared types only)
+n8n/workflows/{request-notification,overdue-reminders,error-handler}.json
+tests/{unit,integration,e2e}  scripts/  docker-compose.yml  .env.example
+```
+
+Workflow names in n8n: `lendloop-request-notification`, `lendloop-overdue-reminders`, `lendloop-error-handler`.
 
 ## 4. Authentication and authorization
 
