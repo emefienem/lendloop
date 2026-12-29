@@ -17,7 +17,8 @@
     "test:e2e": "playwright test",
     "check": "npm run typecheck && npm run lint && npm run test && npm run build",
     "check:hmac": "node --experimental-strip-types scripts/hmac-check.mts",
-    "check:race": "node --experimental-strip-types scripts/race-check.mts"
+    "check:race": "node --experimental-strip-types scripts/race-check.mts",
+    "e2e:users": "node --experimental-strip-types scripts/e2e-users.mts"
   },
   "dependencies": {
     "@clerk/nextjs": "7.15.3",
@@ -33,6 +34,7 @@
     "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
+    "@clerk/testing": "2.3.22",
     "@convex-dev/eslint-plugin": "6.0.1",
     "@edge-runtime/vm": "5.0.0",
     "@playwright/test": "1.66.1",
