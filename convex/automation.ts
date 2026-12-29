@@ -5,13 +5,21 @@ import {
   env,
   internalAction,
   internalMutation,
+  internalQuery,
   type MutationCtx,
 } from "./_generated/server";
-import type { RequestEventType } from "./lib/eventKeys";
+import { today } from "./lib/config";
+import { daysBetween, type CalendarDate } from "./lib/dates";
+import {
+  overdueReminderKey,
+  parseOverdueReminderKey,
+  type RequestEventType,
+} from "./lib/eventKeys";
 import { signedHeaders } from "./lib/hmac";
-import { isOutstanding } from "./lib/loanRules";
+import { isOutstanding, isOverdue } from "./lib/loanRules";
 import {
   composeNotification,
+  composeOverdueReminder,
   recipientRoleFor,
   type NotificationContent,
 } from "./lib/notifications";
@@ -24,7 +32,7 @@ import {
   MAX_ATTEMPTS,
   type DispatchError,
 } from "./lib/retryPolicy";
-import { automationEventType } from "./lib/validators";
+import { automationEventType, calendarDate } from "./lib/validators";
 
 // The automation outbox ledger (docs/ARCHITECTURE.md §6). Every state change
 // here is a single transaction, so concurrent dispatchers, duplicate webhook
@@ -278,6 +286,115 @@ async function buildRequestNotification(
 }
 
 /**
+ * Rechecks an overdue reminder and builds its content. Applies only to
+ * today's key (in APP_TIMEZONE) for a loan that is still unreturned and
+ * overdue; anything else (a returned loan, yesterday's key) returns null.
+ */
+async function buildReminderNotification(
+  ctx: Pick<MutationCtx, "db">,
+  key: string,
+  todayDate: CalendarDate,
+): Promise<(BuiltNotification & { loanId: Id<"loans"> }) | null> {
+  const parsed = parseOverdueReminderKey(key);
+  if (parsed === null || parsed.reminderDate !== todayDate) return null;
+  const loanId = ctx.db.normalizeId("loans", parsed.loanId);
+  if (loanId === null) return null;
+  const loan = await ctx.db.get("loans", loanId);
+  if (loan === null || !isOverdue(loan, todayDate)) return null;
+
+  const [borrower, lender] = await Promise.all([
+    ctx.db.get("users", loan.borrowerId),
+    ctx.db.get("users", loan.lenderId),
+  ]);
+  if (borrower === null || lender === null) return null;
+  const content = composeOverdueReminder({
+    toolName: loan.toolSnapshot.name,
+    dueDate: loan.dueDate,
+    daysOverdue: daysBetween(loan.dueDate, todayDate),
+    lenderName: lender.name,
+  });
+  return {
+    ...content,
+    loanId,
+    recipientId: borrower._id,
+    recipientName: borrower.name,
+    recipientEmail: borrower.email ?? null,
+  };
+}
+
+async function buildNotification(
+  ctx: Pick<MutationCtx, "db">,
+  event: Doc<"automationEvents">,
+): Promise<BuiltNotification | null> {
+  return event.type === "loan.overdue_reminder"
+    ? await buildReminderNotification(ctx, event.key, today())
+    : await buildRequestNotification(ctx, event);
+}
+
+/**
+ * First claim of today's reminder for a loan: creates the event already
+ * claimed (attempt 1), so the reminder ledger lives in Convex rather than in
+ * n8n's execution history. Earlier days' undelivered reminders for the same
+ * loan are retired: only today's reminder is ever sent.
+ */
+async function createReminderClaim(
+  ctx: Pick<MutationCtx, "db">,
+  key: string,
+  executionId: string,
+) {
+  const reminder = await buildReminderNotification(ctx, key, today());
+  if (reminder === null) {
+    return { claimed: false as const, reason: "no_longer_applicable" as const };
+  }
+  const now = Date.now();
+  const older = await ctx.db
+    .query("automationEvents")
+    .withIndex("by_loan", (q) => q.eq("loanId", reminder.loanId))
+    .take(500);
+  for (const event of older) {
+    if (
+      event.type === "loan.overdue_reminder" &&
+      ["pending", "dispatching", "claimed"].includes(event.status)
+    ) {
+      await ctx.db.patch("automationEvents", event._id, {
+        status: "cancelled",
+        leaseUntil: undefined,
+        claimToken: undefined,
+        lastErrorCode: "superseded_by_newer_reminder",
+        updatedAt: now,
+      });
+    }
+  }
+  const claimToken = crypto.randomUUID();
+  await ctx.db.insert("automationEvents", {
+    key,
+    type: "loan.overdue_reminder",
+    loanId: reminder.loanId,
+    status: "claimed",
+    attempts: 1,
+    createdAt: now,
+    updatedAt: now,
+    nextAttemptAt: now,
+    claimToken,
+    leaseUntil: now + CLAIM_LEASE_MS,
+    executionId,
+  });
+  return {
+    claimed: true as const,
+    claimToken,
+    notification: {
+      channel: "mock" as const,
+      recipient: {
+        name: reminder.recipientName,
+        email: reminder.recipientEmail,
+      },
+      subject: reminder.subject,
+      text: reminder.text,
+    },
+  };
+}
+
+/**
  * n8n claims an event before sending. Accepted from pending, dispatching (n8n
  * can call back before the dispatcher finishes) or claimed with an expired
  * lease. Each claim issues a new token, so a worker whose lease expired can
@@ -303,8 +420,11 @@ export const claimEvent = internalMutation({
       .query("automationEvents")
       .withIndex("by_key", (q) => q.eq("key", key))
       .unique();
-    if (event === null)
-      return { claimed: false as const, reason: "not_found" as const };
+    if (event === null) {
+      return type === "loan.overdue_reminder"
+        ? await createReminderClaim(ctx, key, executionId)
+        : { claimed: false as const, reason: "not_found" as const };
+    }
     if (event.type !== type) {
       return { claimed: false as const, reason: "type_mismatch" as const };
     }
@@ -347,7 +467,7 @@ export const claimEvent = internalMutation({
       return { claimed: false as const, reason: "failed" as const };
     }
 
-    const notification = await buildRequestNotification(ctx, event);
+    const notification = await buildNotification(ctx, event);
     if (notification === null) {
       await ctx.db.patch("automationEvents", event._id, {
         status: "cancelled",
@@ -455,7 +575,7 @@ export const recordResult = internalMutation({
     }
 
     // Recheck at send time: the request may have changed since the claim.
-    const notification = await buildRequestNotification(ctx, event);
+    const notification = await buildNotification(ctx, event);
     if (notification === null) {
       await ctx.db.patch("automationEvents", event._id, {
         status: "cancelled",
@@ -493,5 +613,59 @@ export const recordResult = internalMutation({
       updatedAt: now,
     });
     return { recorded: true as const, status: "completed" };
+  },
+});
+
+// --------------------------------------------------------------- reminders
+
+/** Overdue loans considered per reminder run. */
+const REMINDER_BATCH = 200;
+
+/**
+ * Today's overdue reminders for n8n to claim, one key per loan for this
+ * date. Loans are selected with isOverdue on the dates, not by the stored
+ * status, so the result does not depend on the hourly projection having
+ * run. Loans whose reminder for today is already finished are left out; the
+ * claim enforces idempotency regardless.
+ */
+export const listDueReminders = internalQuery({
+  args: { today: calendarDate },
+  returns: v.object({
+    reminderDate: calendarDate,
+    reminders: v.array(
+      v.object({ key: v.string(), type: v.literal("loan.overdue_reminder") }),
+    ),
+  }),
+  handler: async (ctx, { today: todayDate }) => {
+    const [projected, notYetProjected] = await Promise.all([
+      ctx.db
+        .query("loans")
+        .withIndex("by_status_due", (q) => q.eq("status", "overdue"))
+        .take(REMINDER_BATCH),
+      ctx.db
+        .query("loans")
+        .withIndex("by_status_due", (q) =>
+          q.eq("status", "active").lt("dueDate", todayDate),
+        )
+        .take(REMINDER_BATCH),
+    ]);
+    const reminders = [];
+    for (const loan of [...projected, ...notYetProjected]) {
+      if (!isOverdue(loan, todayDate)) continue;
+      const key = overdueReminderKey(loan._id, todayDate);
+      const existing = await ctx.db
+        .query("automationEvents")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .unique();
+      if (
+        existing !== null &&
+        ["completed", "cancelled", "failed"].includes(existing.status)
+      ) {
+        continue;
+      }
+      reminders.push({ key, type: "loan.overdue_reminder" as const });
+      if (reminders.length === REMINDER_BATCH) break;
+    }
+    return { reminderDate: todayDate, reminders };
   },
 });

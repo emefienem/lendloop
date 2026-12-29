@@ -75,3 +75,16 @@ export function parseResultBody(body: unknown) {
     ...(retryable !== undefined && { retryable: retryable as boolean }),
   };
 }
+
+/** Body of the reminder listing request: only the n8n execution ID. */
+export function parseOverdueBody(body: unknown) {
+  if (!isObject(body)) return null;
+  const { executionId } = body;
+  if (
+    typeof executionId !== "string" ||
+    !EXECUTION_ID_PATTERN.test(executionId)
+  ) {
+    return null;
+  }
+  return { executionId };
+}

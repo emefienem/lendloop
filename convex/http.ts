@@ -1,7 +1,12 @@
 import { httpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import { env, httpAction } from "./_generated/server";
-import { parseClaimBody, parseResultBody } from "./lib/automationPayloads";
+import {
+  parseClaimBody,
+  parseOverdueBody,
+  parseResultBody,
+} from "./lib/automationPayloads";
+import { today } from "./lib/config";
 import { jsonResponse, readSignedJson } from "./lib/signedRequest";
 
 // HTTP endpoints for n8n. Every route authenticates the caller with the
@@ -63,6 +68,32 @@ http.route({
     if (args === null) return jsonResponse({ error: "invalid_payload" }, 400);
     return jsonResponse(
       await ctx.runMutation(internal.automation.recordResult, args),
+    );
+  }),
+});
+
+/**
+ * The overdue-reminder workflow asks for today's reminders. "Today" is
+ * decided here, in APP_TIMEZONE, so n8n cannot request reminders for an
+ * arbitrary date. Read-only; each reminder is then claimed individually.
+ */
+http.route({
+  path: "/automation/overdue",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const signed = await readSignedJson(
+      request,
+      env.N8N_INBOUND_SECRET,
+      "/automation/overdue",
+    );
+    if (!signed.ok) return signed.response;
+    if (parseOverdueBody(signed.body) === null) {
+      return jsonResponse({ error: "invalid_payload" }, 400);
+    }
+    return jsonResponse(
+      await ctx.runQuery(internal.automation.listDueReminders, {
+        today: today(),
+      }),
     );
   }),
 });
