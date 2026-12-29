@@ -109,7 +109,7 @@ function ListingRow({ tool }: { tool: AdminTool }) {
   return (
     <article className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3 className="font-medium break-words">{tool.name}</h3>
+        <h2 className="font-medium break-words">{tool.name}</h2>
         <div className="flex flex-wrap gap-2">
           <Badge variant="secondary">{CATEGORY_LABELS[tool.category]}</Badge>
           <Badge variant={variant}>{label}</Badge>

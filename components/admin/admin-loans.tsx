@@ -75,7 +75,7 @@ function LoanRows({ status }: { status?: LoanStatus }) {
       renderItem={(loan) => (
         <article className="flex flex-col gap-1 rounded-lg border p-4 text-sm">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <h3 className="font-medium break-words">{loan.toolName}</h3>
+            <h2 className="font-medium break-words">{loan.toolName}</h2>
             <div className="flex gap-2">
               <Badge variant="secondary">
                 {CATEGORY_LABELS[loan.toolCategory]}

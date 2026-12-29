@@ -136,7 +136,7 @@ function Events({ status }: { status: "failed" | "pending" | "claimed" }) {
           return (
             <article className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <h3 className="font-mono text-xs break-all">{event.key}</h3>
+                <h2 className="font-mono text-xs break-all">{event.key}</h2>
                 <Badge
                   variant={status === "failed" ? "destructive" : "outline"}
                 >
@@ -215,7 +215,7 @@ function WorkflowErrors({ resolved }: { resolved: boolean }) {
         renderItem={(error) => (
           <article className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h3 className="font-medium break-words">{error.workflow}</h3>
+              <h2 className="font-medium break-words">{error.workflow}</h2>
               <time
                 className="text-xs text-muted-foreground"
                 dateTime={new Date(error.createdAt).toISOString()}

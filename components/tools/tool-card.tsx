@@ -27,7 +27,7 @@ export function ToolCard({
   return (
     <article className="flex h-full flex-col rounded-lg border p-4">
       <div className="flex items-start justify-between gap-3">
-        <h3 className="font-medium break-words">{tool.name}</h3>
+        <h2 className="font-medium break-words">{tool.name}</h2>
         <Badge variant="secondary" className="shrink-0">
           {CATEGORY_LABELS[tool.category]}
         </Badge>

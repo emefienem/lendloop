@@ -43,7 +43,7 @@ function Members() {
         renderItem={(user) => (
           <article className="flex flex-col gap-2 rounded-lg border p-4 text-sm">
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <h3 className="font-medium break-words">{user.name}</h3>
+              <h2 className="font-medium break-words">{user.name}</h2>
               <div className="flex flex-wrap gap-2">
                 {user.role === "admin" && <Badge>Administrator</Badge>}
                 {user.isTrusted && <TrustedLenderBadge />}
