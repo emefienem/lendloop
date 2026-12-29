@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as crons from "../crons.js";
 import type * as lib_audit from "../lib/audit.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_config from "../lib/config.js";
@@ -21,6 +22,7 @@ import type * as lib_requestRules from "../lib/requestRules.js";
 import type * as lib_toolActivity from "../lib/toolActivity.js";
 import type * as lib_toolRules from "../lib/toolRules.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as loans from "../loans.js";
 import type * as requests from "../requests.js";
 import type * as tools from "../tools.js";
 import type * as users from "../users.js";
@@ -32,6 +34,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  crons: typeof crons;
   "lib/audit": typeof lib_audit;
   "lib/auth": typeof lib_auth;
   "lib/config": typeof lib_config;
@@ -45,6 +48,7 @@ declare const fullApi: ApiFromModules<{
   "lib/toolActivity": typeof lib_toolActivity;
   "lib/toolRules": typeof lib_toolRules;
   "lib/validators": typeof lib_validators;
+  loans: typeof loans;
   requests: typeof requests;
   tools: typeof tools;
   users: typeof users;

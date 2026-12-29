@@ -103,6 +103,8 @@ export default defineSchema({
     .index("by_status_due", ["status", "dueDate"])
     .index("by_lender", ["lenderId", "status", "startDate"])
     .index("by_borrower", ["borrowerId", "status", "startDate"])
+    .index("by_lender_created", ["lenderId", "createdAt"])
+    .index("by_borrower_created", ["borrowerId", "createdAt"])
     .index("by_created", ["createdAt"]),
 
   // Transactional outbox and idempotency ledger for n8n (section 6).
