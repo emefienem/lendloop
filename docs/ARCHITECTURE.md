@@ -239,7 +239,53 @@ A worker whose lease expired holds a token that a later claim has replaced, or a
 
 This is acceptable for the isolated local assignment only. For production the preferred design keeps secrets out of workflow code entirely: a small dedicated signing/verification service (or a reverse-proxy/edge function in front of n8n) that holds the secrets, verifies inbound signatures before n8n sees the request and signs outbound calls on n8n's behalf, with `N8N_BLOCK_ENV_ACCESS_IN_NODE` left at its default `true`. Secrets would come from a managed store with rotation applied on both sides, and editor access would be restricted.
 
-**Local runtime.** Any Docker runtime works; this machine uses Colima (`colima start`). n8n's `/healthz` turns OK before migrations and webhook registration finish, so imports should wait for startup to complete and `npm run check:hmac` waits for the webhook to register.
+**Local runtime.** Any Docker runtime works; this machine uses Colima (`colima start`). n8n's `/healthz` turns OK before migrations and webhook registration finish, so imports should wait for startup to complete and `npm run check:hmac` waits for the webhook to register. Workflow files carry a fixed `id`, so re-importing updates the workflow rather than duplicating it (verified). `n8n import:workflow` unpublishes what it imports, so every import must be followed by `n8n publish:workflow --id=<id>` (for example `LendLoopReqNotif`) and a restart.
+
+**Request notifications as built (Phase 10).**
+
+```mermaid
+sequenceDiagram
+  participant M as Business mutation
+  participant O as Outbox (automationEvents)
+  participant D as Dispatcher (internal action)
+  participant N as n8n workflow
+  participant C as Convex HTTP (/claim, /result)
+  M->>O: insert event (same transaction), schedule dispatch
+  D->>O: lease due events (status dispatching, attempts+1)
+  D->>N: signed POST {key, type, sentAt}
+  N-->>D: 200 received (or failure: back to pending with backoff)
+  N->>C: signed claim {key, type, executionId}
+  C->>O: recheck request, new claim token, lease 2 min
+  C-->>N: {claimed, claimToken, notification} or {claimed:false, reason}
+  N->>C: signed result {claimToken, outcome}
+  C->>O: completed + one mockNotifications row (same transaction)
+```
+
+- **Data minimisation.** The webhook carries only the event key, type and send time. Recipient name and email, the subject and the text are returned by the claim, built from current data, so a notification never describes a request that has since changed.
+- **Delivery and retries.** The dispatcher runs immediately after each event is written and every minute (cron). A non-2xx response, timeout or network error returns the event to `pending` with backoff of 1, 5, 15 and 60 minutes; after 5 attempts it becomes `failed` (about 81 minutes of n8n downtime). Permanent errors (a rejected signature, 4xx other than 404/408/429) go straight to `failed`, since retrying cannot fix them. Expired leases (a dispatch or claim that never finished) count as a failed attempt. `failed` events wait for an admin retry (Phase 12); none are retried forever.
+- **Counting attempts.** `attempts` rises once per delivery attempt: when the dispatcher leases an event, or when n8n claims it from `pending` or from an expired claim (n8n triggered without a new dispatch, for example by a duplicate webhook). A claim straight after a dispatch is not counted twice. A claim that would exceed 5 attempts marks the event `failed` (`attempt_limit_reached`) instead, so no sequence of claims and failed results can retry indefinitely.
+- **State transitions** (the only writes to `status`):
+
+  | From                                        | To                   | When                                                                                             |
+  | ------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------ |
+  | (new)                                       | `pending`            | business mutation writes the event                                                               |
+  | `pending` (due)                             | `dispatching`        | dispatcher leases it (attempts +1, lease 60 s)                                                   |
+  | `dispatching`                               | `pending` / `failed` | webhook failed or lease expired (retry policy)                                                   |
+  | `pending`, `dispatching`, expired `claimed` | `claimed`            | n8n claims it (new token, lease 2 min; attempts +1 unless from `dispatching`)                    |
+  | same                                        | `failed`             | claim would exceed 5 attempts                                                                    |
+  | same                                        | `cancelled`          | claim-time recheck finds the request has moved on                                                |
+  | `claimed`                                   | `completed`          | result `sent` with the current token inside the lease (mock row written in the same transaction) |
+  | `claimed`                                   | `pending` / `failed` | result `failed` (retryable or not) or lease expired                                              |
+  | `claimed`                                   | `cancelled`          | result-time recheck finds the request has moved on                                               |
+  | `pending`, `dispatching`, `claimed`         | `cancelled`          | an approved loan is cancelled before its start (its approval notice is withdrawn)                |
+  | `failed`                                    | `pending`            | admin retry (Phase 12, audited)                                                                  |
+
+  `completed` and `cancelled` are final.
+
+- **Claim rejections:** `not_found`, `type_mismatch`, `in_progress` (live claim elsewhere), `already_completed`, `cancelled`, `failed`, and `no_longer_applicable` (the request has moved on; the event is cancelled). Result rejections: `not_claimed`, `stale_claim` (token replaced), `lease_expired`, `no_longer_applicable`.
+- **n8n side.** One workflow, `lendloop-request-notification`: receive (raw body) → verify signature and payload shape → acknowledge (200/400/401) → sign and claim → deliver only if claimed → sign and report the result. The two HTTP nodes retry 3 times, 2 seconds apart; if they still fail the execution errors and Convex recovers the event when the lease expires.
+- **Delivery channel: mock, not real email or Slack.** The assignment allows "a logged mock notification", and that is what is implemented. Nothing is emailed or posted anywhere. The "Deliver notification (mock)" node sends nothing externally; reporting `sent` makes Convex store the subject, text and recipient in `mockNotifications`, one row per event key. That table is the record of what would have been sent. n8n's execution data keeps only non-identifying details for this step. To use a real channel, replace that node with an email or Slack node using n8n credentials, report `failed` with `retryable` set from the provider's answer, and rely on the provider's own idempotency key for the remaining risk of a send that succeeds but whose result is never recorded (see "Limits of the guarantee").
+- **Verified live:** round trip on first attempt; duplicate webhook deliveries and replayed claims produce no second notification; with n8n stopped, the business action still commits and its event waits in `pending`, then is delivered after n8n returns. The first deploy of the dispatcher also drained the 10 events queued since Phase 6: 4 were delivered, and 6 whose requests had since moved on (declined, cancelled, or a loan already returned) were cancelled as `no_longer_applicable` instead of sending stale news.
 
 **Reminders.** n8n fetches overdue loans daily (selected with `isOverdue`, not by stored status), then claims each with key `loan:<id>:overdue:<date>`. The claim mutation rechecks `isOverdue`; a returned loan is never claimed. Events pulled this way are not pushed by the dispatcher.
 
