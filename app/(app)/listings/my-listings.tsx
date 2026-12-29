@@ -7,20 +7,10 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { api } from "@/convex/_generated/api";
 import { archiveBlocker } from "@/convex/lib/toolRules";
+import { ConfirmButton } from "@/components/confirm-button";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { StateMessage } from "@/components/state-message";
 import { ToolCard } from "@/components/tools/tool-card";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -113,6 +103,7 @@ function ListingGrid() {
 
 function ListingCard({ tool }: { tool: MyTool }) {
   const setLending = useMutation(api.tools.setLending);
+  const archive = useMutation(api.tools.archive);
   const [busy, setBusy] = useState(false);
   const removeBlockedBy = archiveBlocker(tool);
 
@@ -161,10 +152,17 @@ function ListingCard({ tool }: { tool: MyTool }) {
               {tool.isLendingEnabled ? "Pause" : "Resume"}
               <span className="sr-only"> {tool.name}</span>
             </Button>
-            <DeleteListingButton
-              toolId={tool._id}
-              name={tool.name}
+            <ConfirmButton
+              label="Delete"
+              srLabel={tool.name}
               disabled={removeBlockedBy !== null}
+              title="Delete this listing?"
+              description={`“${tool.name}” will disappear from LendLoop. Past requests and loans keep their history. This can't be undone.`}
+              cancelLabel="Keep listing"
+              confirmLabel="Delete listing"
+              pendingLabel="Deleting…"
+              successMessage="Listing deleted."
+              onConfirm={() => archive({ toolId: tool._id })}
             />
           </div>
           {removeBlockedBy && (
@@ -173,64 +171,5 @@ function ListingCard({ tool }: { tool: MyTool }) {
         </div>
       }
     />
-  );
-}
-
-function DeleteListingButton({
-  toolId,
-  name,
-  disabled,
-}: {
-  toolId: MyTool["_id"];
-  name: string;
-  disabled: boolean;
-}) {
-  const archive = useMutation(api.tools.archive);
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function confirm() {
-    setBusy(true);
-    try {
-      await archive({ toolId });
-      toast.success("Listing deleted.");
-      setOpen(false);
-    } catch (error) {
-      toast.error(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <AlertDialog open={open} onOpenChange={setOpen}>
-      <AlertDialogTrigger asChild>
-        <Button variant="outline" size="sm" disabled={disabled}>
-          Delete<span className="sr-only"> {name}</span>
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Delete this listing?</AlertDialogTitle>
-          <AlertDialogDescription>
-            &ldquo;{name}&rdquo; will disappear from LendLoop. Past requests and
-            loans keep their history. This can&apos;t be undone.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>Keep listing</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={(event) => {
-              // Keep the dialog open until the server confirms.
-              event.preventDefault();
-              void confirm();
-            }}
-            disabled={busy}
-          >
-            {busy ? "Deleting…" : "Delete listing"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }

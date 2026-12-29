@@ -8,6 +8,8 @@ const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard" },
   { href: "/tools", label: "Browse tools" },
   { href: "/listings", label: "My listings" },
+  { href: "/requests", label: "My requests" },
+  { href: "/incoming", label: "Incoming requests" },
 ] as const;
 
 function isActive(pathname: string, href: string): boolean {

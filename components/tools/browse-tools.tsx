@@ -85,6 +85,16 @@ function ToolGrid({ category }: { category?: ToolCategory }) {
           <li key={tool._id}>
             <ToolCard
               tool={tool}
+              footer={
+                !tool.isOwn && (
+                  <Button asChild size="sm">
+                    <Link href={`/tools/${tool._id}`}>
+                      Request to borrow
+                      <span className="sr-only"> {tool.name}</span>
+                    </Link>
+                  </Button>
+                )
+              }
               badges={
                 (tool.isOwn || tool.ownerIsTrusted) && (
                   <>
