@@ -63,21 +63,22 @@ Exact versions are in `package-lock.json`; this table records why each was chose
 
 **Availability** is calculated, not stored: not archived, lending enabled, and no outstanding loan covering the dates. `isLendingEnabled` is the owner's switch.
 
-**Loan status:** `active` means an approved loan that is not yet closed, not that the borrower already holds the tool. The spec also requires `overdue`, so a daily job sets it, but no rule depends on that job having run. "Upcoming", "Ongoing" and "Overdue" are derived from the dates. `active` and `overdue` both count as outstanding.
+**Loan status:** `active` means an approved loan that is not yet closed, not that the borrower already holds the tool. The spec also requires `overdue`, so an hourly job sets it, but no rule depends on that job having run. "Upcoming", "Ongoing" and "Overdue" are derived from the dates. `active` and `overdue` both count as outstanding.
 
 ## 3a. Convex functions and HTTP endpoints
 
 Every public function takes validated IDs only; caller identity, owner and borrower IDs are derived on the server.
 
-| Module       | Public (authenticated unless noted)                                                                                                                                                                    | Internal                                                                                                       |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `users`      | `ensure`, `me`                                                                                                                                                                                         | `promoteToAdmin` (CLI only)                                                                                    |
-| `tools`      | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive`                                                                          |                                                                                                                |
-| `requests`   | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get`                                                                                                                                    |                                                                                                                |
-| `loans`      | `mine`, `get`, `markReturned`                                                                                                                                                                          | `markOverdue` (daily cron)                                                                                     |
-| `admin`      | `listLoans`, `listTools`, `searchTools`, `removeTool`, `listUsers`, `setTrusted`, `listAudit`, `automationSummary`, `listAutomationEvents`, `retryEvent`, `listWorkflowErrors`, `resolveWorkflowError` |                                                                                                                |
-| `automation` |                                                                                                                                                                                                        | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
-| `http`       | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n)                                                                     |                                                                                                                |
+| Module       | Public (authenticated unless noted)                                                                                                                                                                    | Internal (not callable by clients)                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`      | `ensure`, `me`                                                                                                                                                                                         | `setRole` (CLI only, section 4)                                                                                                                                            |
+| `tools`      | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `getForRequest`, `mine`, `getMine`, `create`, `update`, `setLending`, `archive`                                                     |                                                                                                                                                                            |
+| `requests`   | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`                                                                                                                                           |                                                                                                                                                                            |
+| `loans`      | `active`, `history`, `get`, `markReturned`                                                                                                                                                             | `projectOverdue` (hourly cron)                                                                                                                                             |
+| `admin`      | `listLoans`, `listTools`, `searchTools`, `removeTool`, `listUsers`, `setTrusted`, `listAudit`, `automationSummary`, `listAutomationEvents`, `retryEvent`, `listWorkflowErrors`, `resolveWorkflowError` |                                                                                                                                                                            |
+| `automation` |                                                                                                                                                                                                        | `leaseDueEvents`, `recordDispatchFailure`, `dispatch` (action, every minute and after each event), `claimEvent`, `recordResult`, `listDueReminders`, `recordWorkflowError` |
+| `devTools`   |                                                                                                                                                                                                        | Local deployments only: `seedOverdueLoan`, `seedFailedEvent`, `seedApprovalRace`, `raceState`, `clearDemoData`, `clearE2eData`, `e2eEvents`                                |
+| `http`       | `POST /automation/health`, `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n)                                          |                                                                                                                                                                            |
 
 `lib/` inside `convex/` holds the authorization helpers, date logic, status transitions, idempotency keys and HMAC code, all pure and unit-tested.
 
@@ -156,7 +157,7 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 
 - Dates are `YYYY-MM-DD` calendar dates. "Today" comes from one `APP_TIMEZONE` setting (default `Africa/Lagos`).
 - `end > start`, both days inclusive. Ranges overlap when `A.start <= B.end && B.start <= A.end`.
-- **Overdue is derived, never decided by a job.** One pure function is the source of truth: `isOverdue(loan, today) = loan.returnedAt === undefined && loan.status is active or overdue && today > loan.dueDate`. Every rule that cares (reminder eligibility, the claim recheck, blocking approvals, UI badges) calls it. The stored `overdue` status is a projection written by the daily cron so the `by_status_due` index and the admin view can find these loans cheaply; if the cron has not run, behaviour is unchanged. An unreturned overdue loan blocks new requests and approvals for that tool.
+- **Overdue is derived, never decided by a job.** One pure function is the source of truth: `isOverdue(loan, today) = loan.returnedAt === undefined && loan.status is active or overdue && today > loan.dueDate`. Every rule that cares (reminder eligibility, the claim recheck, blocking approvals, UI badges) calls it. The stored `overdue` status is a projection written by the hourly cron (`loans.projectOverdue`) so the `by_status_due` index and the admin view can find these loans cheaply; if the cron has not run, behaviour is unchanged. An unreturned overdue loan blocks new requests and approvals for that tool.
 - **Duplicate requests:** the same borrower may not hold two _pending_ requests for the same tool with overlapping dates. Non-overlapping pending requests from the same borrower are allowed, and different borrowers may hold overlapping pending requests (the owner chooses; approval declines the rest, see section 4). No broader restriction is imposed, because none is needed to protect an invariant.
 - Borrowers may cancel pending requests, or approved ones before the start date. Cancelling an approved request also cancels its loan (`cancelled`), and triggers the notification handling in section 6.
 - Only the lender marks a return. Repeating it does nothing.
@@ -197,9 +198,9 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - A claim is accepted from `pending` or `dispatching`, because n8n can call back before the dispatcher records its send.
 - Each claim issues a new `claimToken`. A result carrying an old token is rejected.
 
-**Callback checks.** `claim` and `recordResult` each run as one mutation and check all of the following; any failure rejects the call without writing:
+**Callback checks.** `claimEvent` and `recordResult` (behind `/automation/claim` and `/automation/result`) each run as one mutation and check all of the following; any failure rejects the call without writing:
 
-| Check                                                                                     | `claim`                                                      | `recordResult`              |
+| Check                                                                                     | `claimEvent`                                                 | `recordResult`              |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------- |
 | Event exists (by event ID / idempotency key)                                              | yes                                                          | yes                         |
 | Event type equals the type in the signed body                                             | yes                                                          | yes                         |
@@ -330,8 +331,8 @@ Two kinds of failure, both visible to admins on **Admin → Automation**:
 
 ## 7. Security and testing
 
-- Paginated tool, loan and event queries.
-- Rate limits on request creation and the webhook endpoints. The public list is size-bounded; per-visitor limiting would need an edge layer.
+- Paginated tool, loan and event queries, each capped at 50 items per page whatever the client asks for.
+- Abuse limits on request creation: at most 10 pending requests per borrower and 20 new requests per rolling hour. The webhook endpoints are not rate-limited; they require a valid HMAC signature within a 5-minute window and cap bodies at 64 KiB, and duplicates are absorbed by the claim ledger. The public list is size-bounded; per-visitor limiting would need an edge layer.
 - Admin removals, trust changes and event retries are audited. The first-admin bootstrap is documented.
 - Argument validators and length limits (description, message), plain-text rendering, security headers, no secrets in code, logs or exported workflows.
 - Unit: dates, `isOverdue`, transitions, keys, HMAC (including the raw-bytes test in section 6).
@@ -344,9 +345,9 @@ Two kinds of failure, both visible to admins on **Admin → Automation**:
   - Returned loans are excluded from the overdue list and their claim is refused.
   - A reminder is claimed, the loan is returned, then the mock sink refuses to record the reminder.
   - Running the dispatcher twice creates no extra events and sends nothing new once events are claimed.
-- _Concurrency caveat:_ convex-test runs mutations in-process and may serialise them, so the `Promise.all` test proves the invariant holds for either ordering, not that real OCC retries work. The live script repeats the double approval against the local Convex backend to cover that.
-- Live: a script that sends valid, invalid, expired and replayed requests to the running n8n and Convex.
-- E2E (Playwright): the critical flows, using Clerk test users.
+- _Concurrency caveat:_ convex-test runs mutations in-process and may serialise them, so the `Promise.all` test proves the invariant holds for either ordering, not that real OCC retries work. `npm run check:race` covers that against the real backend (section 7b).
+- Live: `npm run check:hmac` sends valid, invalid, expired and replayed requests to the running n8n and Convex.
+- E2E (Playwright): the critical flows, using Clerk test users (section 7b).
 
 ## 7a. Content Security Policy and accessibility (built and verified in Phase 13)
 
@@ -370,6 +371,48 @@ Clerk's built-in `contentSecurityPolicy` option was not used: its defaults add S
 **Accessibility.** A skip link (first Tab stop) moves focus to `main`, which every page has. Form validation checks every field, links each message with `aria-describedby`, marks fields `aria-invalid`, and moves focus to the first invalid field in page order; server errors are announced with `role="alert"`. Confirmation dialogs (Radix) trap focus, start on the safe option and return focus to their trigger. A custom 404 page replaces Next's default.
 
 **Verified (Phase 13):** axe-core 4.14 (WCAG 2.1 A/AA plus best practices) reports no violations on any signed-in page, the landing page or the 404 page. Fixed along the way: heading levels (list headings were `h3` directly under `h1`), destructive text contrast (now red-700, at least 4.5:1 on its tinted background), and the 404 page's missing `main`. Clerk's own sign-in/sign-up widget has one finding, the "Secured by" text on its orange "Development mode" strip, which appears only with development keys. Keyboard: skip link, tab order, the category select (arrow keys and Enter) and dialogs (Tab stays inside, Escape returns focus) all checked. At 375 px wide no page scrolls horizontally; the navigation strips scroll on their own. Not tested: screen readers themselves (VoiceOver), and dark mode, which the app does not enable.
+
+## 7b. Test suites (Phase 14)
+
+| Suite       | Command                    | Needs                                                     | Covers                                                                                                                                                                  |
+| ----------- | -------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unit        | `npm run test:unit`        | nothing                                                   | Pure rules (dates, requests, tools, permissions, outbox policy, event keys), HMAC, sanitising, CSP builder, route protection, client error messages and date formatting |
+| Integration | `npm run test:integration` | nothing (convex-test)                                     | Every Convex function's authorization, business rules, outbox and n8n callbacks, reminders, admin recovery, request limits and page-size caps                           |
+| HMAC        | `npm run check:hmac`       | Convex and n8n running                                    | Real signatures against both services                                                                                                                                   |
+| Race        | `npm run check:race`       | Convex running                                            | Concurrent approvals on the real backend                                                                                                                                |
+| E2E         | `npm run test:e2e`         | Convex, n8n, Next.js (started if not running), test users | The flows below, in Google Chrome                                                                                                                                       |
+
+**Gaps closed in Phase 14** (found by checking each Convex function, limit and client helper against the tests, and the docs against the code):
+
+- Request limits (10 pending, 20 per hour, counted per borrower) and the 50-item page cap on requests, loans and admin lists had no tests.
+- `lib/errors.ts`, which keeps internal error text away from users, and `lib/format.ts` (inclusive day counts, month, leap-day and year boundaries, no time-zone shift; the test pins a zone behind UTC so it fails anywhere if the UTC setting is removed) had no tests.
+- The docs claimed the webhook endpoints were rate-limited (they are not; corrected above) and that a live double-approval script existed (it did not; added).
+
+Each new test was checked by breaking the guarded code on purpose and confirming the test fails: 6 limit and page-cap mutations, 3 formatting and error-message mutations, and 2 E2E mutations (removing the admin page's role check, removing the CSP response header). All were caught.
+
+**Live concurrency (`npm run check:race`).** Each round seeds a demo tool with two overlapping pending requests (`devTools:seedApprovalRace`), sends both approvals as the demo lender at the same moment over HTTP (two clients, the local admin key acting as that identity, as `npx convex run --identity` does), checks the result with `devTools:raceState`, and clears the demo data. A round passes only if exactly one approval succeeds, the other is refused with `CONFLICT`, exactly one loan exists, and the losing request is `declined`. Results: 14 of 14 rounds passed, and the winner alternated between the two requests, so the approvals really overlapped. Two deliberate breakages confirmed the script is not vacuous:
+
+- Both guards removed (overlap check and auto-decline): every round produced two loans and failed.
+- Auto-decline removed, overlap check kept: every round still produced exactly one loan, the second approval refused with `CONFLICT` by the overlap check. This shows Convex's optimistic concurrency control making the second transaction see the first's loan. Those rounds are reported as failures only because the losing request stayed `pending`, which is the expected effect of disabling auto-decline, not a gap in the real code.
+
+So the invariant "a competing overlapping pending request ends `declined`" holds under real concurrent approvals with the code as written; no design change was needed. Both checks run in the same transaction as the approval, so either approval sees the other's writes or is retried.
+
+**E2E (Playwright, `tests/e2e`).**
+
+- Signed out: the landing page shows names and categories only and sends the CSP header; `/dashboard`, `/tools`, `/loans` and `/admin` redirect to sign-in; the skip link is the first Tab stop and moves focus to `main`.
+- Lending flow, as two users in separate browser sessions: the lender lists a tool; the borrower finds it, is stopped by the form's validation (focus on the first invalid field), then requests it; the lender approves it from Incoming (it leaves Pending and shows as Approved under All); both see the loan; the borrower keeps the loan page open while the lender marks it returned, and it updates without a reload, then appears under Borrowing history; n8n delivered `request.created` and `request.approved` through the real outbox (each `completed` with a mock notification recorded).
+- Authorization in the UI: a member gets "Administrators only." on `/admin/automation` with no Retry buttons; a member opening another user's listing edit URL gets "Listing not found." and no form. The backend refusals themselves are covered by the integration tests.
+
+**E2E setup and cleanup.**
+
+1. `npm run e2e:users` creates two users in the Clerk _development_ instance through the Clerk Backend REST API (refuses a live `sk_live_` key): `lendloop-e2e-lender+clerk_test@example.com` and `lendloop-e2e-borrower+clerk_test@example.com`, with no password. Clerk's test mode never emails `+clerk_test` addresses; sign-in uses the fixed code `424242`, entered by `@clerk/testing`'s `email_code` helper. It writes their emails and display names to `.env.e2e.local`, which is git-ignored. It is idempotent.
+2. `npm run test:e2e`. The global setup reads `.env.local` and `.env.e2e.local`, fetches a Clerk testing token (`clerkSetup`, development instances only, so sign-ins are not treated as bots) and clears earlier test data. The tests use the installed Google Chrome (`E2E_BROWSER_CHANNEL=""` switches to Playwright's bundled Chromium after `npx playwright install chromium`).
+3. The global teardown runs `devTools:clearE2eData`, which deletes the test users' Convex rows and what is theirs alone: listings, loans and requests where both parties are test users, with their outbox events, mock notifications and audit entries (including the `user.created` entry `users.ensure` writes). It refuses any email that is not a `+clerk_test@example.com` address and only runs on a local deployment. If anything involves a user outside the set (a real member requested a test listing, or an admin acted on one), it deletes nothing and says so; `clearDemoData` applies the same rule to the demo users. Integration tests cover the refusal and that unrelated users' listings, requests, events, notifications and audit entries survive both cleanups.
+4. To remove the Clerk accounts as well: `npm run e2e:users -- delete` (also deletes `.env.e2e.local`).
+
+**Verified (Phase 14):** both test users sign in through Clerk's email-code flow; the full suite passes (13 tests); and the local Convex table counts (users, tools, requests, loans, events, audit entries, mock notifications) are identical before and after a run. The first full run showed the cleanup was missing the `user.created` audit entry that `users.ensure` writes for each test account; `clearE2eData` and `clearDemoData` now delete audit entries that target the user, covered by an integration test. Playwright may print "[Clerk Testing] FAPI request failed" when a test closes its browser during one of Clerk's background session refreshes; it does not affect results.
+
+**Not covered:** screen readers, Google sign-in, Cloudflare's sign-up challenge, browsers other than Chrome, and the n8n error workflow from the UI (covered by integration tests and the Phase 12 live check). The E2E suite needs the local stack and is not run in CI.
 
 ## 8. Phases and verification gates
 
