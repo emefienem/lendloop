@@ -23,3 +23,30 @@ export function isOverdue(loan: LoanTiming, today: CalendarDate): boolean {
     today > loan.dueDate
   );
 }
+
+export type LoanPhase =
+  "upcoming" | "ongoing" | "overdue" | "returned" | "cancelled";
+
+/**
+ * What a participant should see for a loan today. "Upcoming", "ongoing" and
+ * "overdue" are derived from the dates, never stored.
+ */
+export function loanPhase(
+  loan: LoanTiming & { startDate: CalendarDate },
+  today: CalendarDate,
+): LoanPhase {
+  if (loan.status === "cancelled") return "cancelled";
+  if (loan.status === "returned" || loan.returnedAt !== undefined) {
+    return "returned";
+  }
+  if (isOverdue(loan, today)) return "overdue";
+  return today < loan.startDate ? "upcoming" : "ongoing";
+}
+
+/** The borrower may cancel an approved loan only before its first day. */
+export function canBorrowerCancel(
+  loan: LoanTiming & { startDate: CalendarDate },
+  today: CalendarDate,
+): boolean {
+  return loan.status === "active" && today < loan.startDate;
+}

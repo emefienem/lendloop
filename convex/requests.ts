@@ -10,8 +10,8 @@ import { requireRequestParticipant, requireUser } from "./lib/auth";
 import { today } from "./lib/config";
 import { rangesOverlap, type DateRange } from "./lib/dates";
 import { appError } from "./lib/errors";
-import { isOverdue } from "./lib/loanRules";
-import { enqueueRequestEvent } from "./lib/outbox";
+import { canBorrowerCancel, isOverdue } from "./lib/loanRules";
+import { cancelUndeliveredEvents, enqueueRequestEvent } from "./lib/outbox";
 import {
   normalizeRequestMessage,
   REQUEST_LIMITS,
@@ -172,9 +172,10 @@ export const create = mutation({
 // ------------------------------------------------------ cancel / decline
 
 /**
- * The borrower withdraws a pending request. Repeating it is a no-op.
- * (Cancelling an approved request, which also cancels its loan, comes with
- * loans in Phase 7.)
+ * The borrower withdraws a request. A pending request is simply closed. An
+ * approved one can be cancelled only before the loan's first day; its loan is
+ * cancelled too, an undelivered approval notice is withdrawn, and a
+ * cancellation notice is always sent. Repeating it is a no-op.
  */
 export const cancel = mutation({
   args: { requestId: v.id("borrowRequests") },
@@ -191,6 +192,10 @@ export const cancel = mutation({
       );
     }
     if (request.status === "cancelled") return null;
+    if (request.status === "approved") {
+      await cancelApprovedRequest(ctx, request, user._id);
+      return null;
+    }
     if (request.status !== "pending") {
       throw appError("CONFLICT", "Only pending requests can be cancelled.");
     }
@@ -228,6 +233,184 @@ export const decline = mutation({
     return null;
   },
 });
+
+/** Most pending requests per tool that one approval will supersede. */
+const PENDING_PER_TOOL_LIMIT = 200;
+
+/**
+ * The tool's owner approves a pending request. In one transaction this
+ * rechecks the request, the tool and the dates, creates the loan, and
+ * declines every other pending request for overlapping dates (each with its
+ * own audit entry and notification). Two conflicting approvals cannot both
+ * commit: Convex retries the loser against the new state, where the overlap
+ * check fails. Repeating an approval returns the existing loan.
+ */
+export const approve = mutation({
+  args: { requestId: v.id("borrowRequests") },
+  returns: v.id("loans"),
+  handler: async (ctx, { requestId }) => {
+    const { user, request, role } = await requireRequestParticipant(
+      ctx,
+      requestId,
+    );
+    if (role !== "owner") {
+      throw appError(
+        "FORBIDDEN",
+        "Only the tool's owner can approve a request.",
+      );
+    }
+    if (request.status === "approved") {
+      const existing = await loanForRequest(ctx, request._id);
+      if (existing !== null) return existing._id;
+    }
+    if (request.status !== "pending") {
+      throw appError("CONFLICT", "Only pending requests can be approved.");
+    }
+
+    const tool = await ctx.db.get("tools", request.toolId);
+    if (tool === null || tool.archivedAt !== undefined) {
+      throw appError("CONFLICT", "This listing has been removed.");
+    }
+    const todayDate = today();
+    if (request.startDate < todayDate) {
+      throw appError(
+        "CONFLICT",
+        "The requested start date has passed. The borrower can send a new request.",
+      );
+    }
+    const range = rangeOf(request);
+    const loans = await outstandingLoans(ctx, tool._id);
+    if (loans.some((loan) => isOverdue(loan, todayDate))) {
+      throw appError(
+        "CONFLICT",
+        "This tool hasn't come back from an overdue loan yet.",
+      );
+    }
+    if (
+      loans.some((loan) =>
+        rangesOverlap(range, { start: loan.startDate, end: loan.dueDate }),
+      )
+    ) {
+      throw appError(
+        "CONFLICT",
+        "Those dates are no longer available: another loan overlaps them.",
+      );
+    }
+
+    const now = Date.now();
+    const loanId = await ctx.db.insert("loans", {
+      toolId: tool._id,
+      lenderId: user._id,
+      borrowerId: request.borrowerId,
+      requestId: request._id,
+      toolSnapshot: {
+        name: tool.name,
+        category: tool.category,
+        condition: tool.condition,
+        description: tool.description,
+      },
+      startDate: request.startDate,
+      dueDate: request.endDate,
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.patch("borrowRequests", request._id, {
+      status: "approved",
+      decidedAt: now,
+      decidedById: user._id,
+      updatedAt: now,
+    });
+    await writeAudit(ctx, {
+      actorId: user._id,
+      action: "request.approved",
+      targetType: "borrowRequest",
+      targetId: request._id,
+      metadata: { loanId },
+    });
+    await writeAudit(ctx, {
+      actorId: user._id,
+      action: "loan.created",
+      targetType: "loan",
+      targetId: loanId,
+      metadata: { requestId: request._id },
+    });
+    await enqueueRequestEvent(ctx, request._id, "request.approved");
+
+    const competing = await ctx.db
+      .query("borrowRequests")
+      .withIndex("by_tool_status", (q) =>
+        q.eq("toolId", tool._id).eq("status", "pending"),
+      )
+      .take(PENDING_PER_TOOL_LIMIT);
+    for (const other of competing) {
+      if (other._id === request._id || !rangesOverlap(range, rangeOf(other))) {
+        continue;
+      }
+      await ctx.db.patch("borrowRequests", other._id, {
+        status: "declined",
+        decidedAt: now,
+        decidedById: user._id,
+        decisionReason: "superseded",
+        supersededByRequestId: request._id,
+        updatedAt: now,
+      });
+      await writeAudit(ctx, {
+        actorId: user._id,
+        action: "request.declined",
+        targetType: "borrowRequest",
+        targetId: other._id,
+        metadata: { reason: "superseded", supersededBy: request._id },
+      });
+      await enqueueRequestEvent(ctx, other._id, "request.declined");
+    }
+    return loanId;
+  },
+});
+
+async function loanForRequest(
+  ctx: Pick<QueryCtx, "db">,
+  requestId: Id<"borrowRequests">,
+): Promise<Doc<"loans"> | null> {
+  return await ctx.db
+    .query("loans")
+    .withIndex("by_request", (q) => q.eq("requestId", requestId))
+    .unique();
+}
+
+async function cancelApprovedRequest(
+  ctx: Parameters<typeof enqueueRequestEvent>[0],
+  request: Doc<"borrowRequests">,
+  actorId: Id<"users">,
+) {
+  const loan = await loanForRequest(ctx, request._id);
+  if (loan === null || !canBorrowerCancel(loan, today())) {
+    throw appError(
+      "CONFLICT",
+      "This loan has already started. Ask the lender to mark it returned.",
+    );
+  }
+  const now = Date.now();
+  await ctx.db.patch("loans", loan._id, {
+    status: "cancelled",
+    cancelledAt: now,
+    updatedAt: now,
+  });
+  await writeAudit(ctx, {
+    actorId,
+    action: "loan.cancelled",
+    targetType: "loan",
+    targetId: loan._id,
+    metadata: { requestId: request._id },
+  });
+  // Withdraw the approval notice if it hasn't gone out yet; the cancellation
+  // notice (written by closeRequest) is sent either way.
+  await cancelUndeliveredEvents(ctx, {
+    requestId: request._id,
+    type: "request.approved",
+  });
+  await closeRequest(ctx, request, actorId, "cancelled", "borrower_cancelled");
+}
 
 async function closeRequest(
   ctx: Parameters<typeof enqueueRequestEvent>[0],
@@ -273,6 +456,8 @@ const requestFields = {
   decidedAt: v.union(v.number(), v.null()),
   decisionReason: v.union(requestDecisionReason, v.null()),
   tool: requestToolValidator,
+  // Set once the request has been approved (kept if it is later cancelled).
+  loanId: v.union(v.id("loans"), v.null()),
 };
 
 const myRequestValidator = v.object(requestFields);
@@ -289,7 +474,12 @@ async function baseView(
   ctx: Pick<QueryCtx, "db">,
   request: Doc<"borrowRequests">,
 ) {
-  const tool = await ctx.db.get("tools", request.toolId);
+  const [tool, loan] = await Promise.all([
+    ctx.db.get("tools", request.toolId),
+    request.status === "approved" || request.status === "cancelled"
+      ? loanForRequest(ctx, request._id)
+      : null,
+  ]);
   return {
     _id: request._id,
     status: request.status,
@@ -299,6 +489,7 @@ async function baseView(
     createdAt: request.createdAt,
     decidedAt: request.decidedAt ?? null,
     decisionReason: request.decisionReason ?? null,
+    loanId: loan?._id ?? null,
     tool: {
       _id: request.toolId,
       // Tools are archived, never deleted, so the name stays available.
