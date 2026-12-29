@@ -168,6 +168,11 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - **Public list size.** The landing page shows the newest 60 listed tools; Browse is paginated (at most 50 per page, enforced on the server).
 - Admin removal archives the listing and declines pending requests. Loan history stays.
 - Creating a request requires a verified email.
+- **Request limits** (`convex/lib/requestRules.ts`, shared by server and form): a loan lasts at most 30 days (both days counted) and starts at most 180 days ahead; the optional message is at most 300 characters. A borrower may hold 10 pending requests across all tools and create at most 20 requests per rolling hour.
+- **Request checks, in order:** verified email; tool exists, is not archived and lending is enabled (otherwise `NOT_FOUND`, so paused tools stay private); not the caller's own tool (`FORBIDDEN`); valid dates; message; no unreturned overdue loan on the tool; no overlap with an outstanding loan; no overlapping pending request by the same borrower; pending and hourly caps. All run in the creating mutation, so two simultaneous identical requests cannot both succeed.
+- **Who can act on a request:** the borrower may cancel it, the tool's owner may decline it (each gets `FORBIDDEN` for the other's action); anyone else gets `NOT_FOUND`. Repeating either is a no-op with no extra audit entry or notification. Approval, and cancelling an approved request, arrive with loans in Phase 7.
+- **Visibility:** the owner sees the borrower's display name, never their email. The borrower does not see the owner's identity until approval. A prospective borrower sees which date ranges are booked, but not by whom.
+- **Notifications:** creating, cancelling and declining a request each write one outbox event (`request:<id>:<type>`) in the same transaction. They wait as `pending` until the dispatcher (Phase 9) sends them.
 
 ## 6. n8n design
 
