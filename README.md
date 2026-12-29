@@ -21,7 +21,7 @@ Built with Next.js 16 (App Router), React 19, TypeScript (strict), Clerk, Convex
 - **Loans.** Upcoming, ongoing and overdue are derived from the dates; the lender marks a loan returned; the borrower can cancel before it starts.
 - **Admin.** All loans, listing search and removal, trusted-lender badges, the audit log, and an Automation page to inspect failed events and n8n errors and retry them (bounded and audited).
 - **Automation (n8n).** Request created, approved, declined and cancelled notifications, delivered from a transactional outbox with retries, and a daily overdue reminder (at most one per loan per day). Delivery is a mock channel recorded in Convex; see [Production notes](#production-notes).
-- **Security.** Every Convex function authorizes the caller itself; identities come only from verified Clerk tokens; HMAC-signed webhooks with replay windows and an idempotency ledger; a per-request nonce Content-Security-Policy; audit trail for every sensitive action.
+- **Security.** Every Convex function that touches private data authorizes the caller itself (the only public one returns listing names and categories); identities come only from verified Clerk tokens; HMAC-signed webhooks with replay windows and an idempotency ledger; a per-request nonce Content-Security-Policy; audit trail for every sensitive action.
 - **Accessibility.** Keyboard-operable throughout, skip link, labelled form errors with focus on the first invalid field, AA contrast, responsive down to 375 px.
 
 ## Architecture
