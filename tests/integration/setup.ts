@@ -4,6 +4,8 @@ import { ConvexError } from "convex/values";
 import { expect } from "vitest";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import type { AppErrorCode } from "../../convex/lib/errors";
+import { DEFAULT_TIME_ZONE } from "../../convex/lib/config";
+import { addDays, calendarDateIn } from "../../convex/lib/dates";
 import schema from "../../convex/schema";
 
 // All Convex modules, including _generated, minus type declarations. (The
@@ -82,6 +84,7 @@ export async function insertLoan(
   toolId: Id<"tools">,
   lenderId: Id<"users">,
   borrowerId: Id<"users">,
+  overrides: Partial<Doc<"loans">> = {},
 ): Promise<Id<"loans">> {
   return await t.run(async (ctx) => {
     const now = Date.now();
@@ -111,6 +114,7 @@ export async function insertLoan(
       status: "active",
       createdAt: now,
       updatedAt: now,
+      ...overrides,
     });
   });
 }
@@ -166,4 +170,9 @@ export async function auditActions(
       .take(100),
   );
   return rows.map((row) => row.action);
+}
+
+/** Today in the app's default zone, plus an offset, as `YYYY-MM-DD`. */
+export function dayFromToday(offset: number): string {
+  return addDays(calendarDateIn(DEFAULT_TIME_ZONE, Date.now()), offset);
 }
