@@ -4,6 +4,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 // call these; nothing else re-implements them.
 
 export type LoanRole = "lender" | "borrower";
+export type RequestRole = "owner" | "borrower";
 
 export function isAdmin(user: Pick<Doc<"users">, "role">): boolean {
   return user.role === "admin";
@@ -22,5 +23,14 @@ export function loanRoleOf(
 ): LoanRole | null {
   if (loan.lenderId === userId) return "lender";
   if (loan.borrowerId === userId) return "borrower";
+  return null;
+}
+
+export function requestRoleOf(
+  userId: Id<"users">,
+  request: Pick<Doc<"borrowRequests">, "ownerId" | "borrowerId">,
+): RequestRole | null {
+  if (request.ownerId === userId) return "owner";
+  if (request.borrowerId === userId) return "borrower";
   return null;
 }

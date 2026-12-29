@@ -71,7 +71,9 @@ export default defineSchema({
     supersededByRequestId: v.optional(v.id("borrowRequests")),
   })
     .index("by_borrower", ["borrowerId", "createdAt"])
+    .index("by_borrower_status", ["borrowerId", "status"])
     .index("by_borrower_tool_status", ["borrowerId", "toolId", "status"])
+    .index("by_owner", ["ownerId", "createdAt"])
     .index("by_owner_status", ["ownerId", "status", "createdAt"])
     .index("by_tool_status", ["toolId", "status"]),
 

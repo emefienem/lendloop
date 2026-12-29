@@ -8,7 +8,7 @@ import { mutation, query, type QueryCtx } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireToolOwner, requireUser } from "./lib/auth";
 import { appError } from "./lib/errors";
-import { getToolActivity } from "./lib/toolActivity";
+import { getToolActivity, outstandingLoans } from "./lib/toolActivity";
 import {
   archiveBlocker,
   changedFields,
@@ -17,7 +17,7 @@ import {
   validateToolInput,
   type ToolInput,
 } from "./lib/toolRules";
-import { toolCategory, toolCondition } from "./lib/validators";
+import { calendarDate, toolCategory, toolCondition } from "./lib/validators";
 
 const PUBLIC_LIST_LIMIT = 60;
 const MAX_PAGE_SIZE = 50;
@@ -207,6 +207,56 @@ export const getMine = query({
   handler: async (ctx, { toolId }) => {
     const { tool } = await requireActiveOwnTool(ctx, toolId);
     return await toMyTool(ctx, tool);
+  },
+});
+
+const dateRangeValidator = v.object({ start: calendarDate, end: calendarDate });
+
+/**
+ * A listed tool as seen by a prospective borrower, with the date ranges
+ * already taken by outstanding loans (dates only, no borrower details) and
+ * the caller's own pending requests for it.
+ */
+export const getForRequest = query({
+  args: { toolId: v.id("tools") },
+  returns: v.object({
+    tool: browseToolValidator,
+    bookedRanges: v.array(dateRangeValidator),
+    myPendingRanges: v.array(dateRangeValidator),
+  }),
+  handler: async (ctx, { toolId }) => {
+    const user = await requireUser(ctx);
+    const tool = await ctx.db.get("tools", toolId);
+    if (
+      tool === null ||
+      tool.archivedAt !== undefined ||
+      !tool.isLendingEnabled
+    ) {
+      throw appError("NOT_FOUND");
+    }
+    const [view, loans, myPending] = await Promise.all([
+      toBrowseTool(ctx, user._id, tool),
+      outstandingLoans(ctx, toolId),
+      ctx.db
+        .query("borrowRequests")
+        .withIndex("by_borrower_tool_status", (q) =>
+          q
+            .eq("borrowerId", user._id)
+            .eq("toolId", toolId)
+            .eq("status", "pending"),
+        )
+        .take(20),
+    ]);
+    return {
+      tool: view,
+      bookedRanges: loans
+        .map((loan) => ({ start: loan.startDate, end: loan.dueDate }))
+        .sort((a, b) => a.start.localeCompare(b.start)),
+      myPendingRanges: myPending.map((r) => ({
+        start: r.startDate,
+        end: r.endDate,
+      })),
+    };
   },
 });
 

@@ -2,7 +2,14 @@ import type { UserIdentity } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { appError } from "./errors";
-import { isAdmin, loanRoleOf, ownsTool, type LoanRole } from "./permissions";
+import {
+  isAdmin,
+  loanRoleOf,
+  ownsTool,
+  requestRoleOf,
+  type LoanRole,
+  type RequestRole,
+} from "./permissions";
 
 // Every public Convex function starts with one of these. The caller's
 // identity comes only from the JWT Convex verified; IDs passed as arguments
@@ -95,4 +102,22 @@ export async function requireLoanLender(
     throw appError("FORBIDDEN", "Only the lender can do that.");
   }
   return { user, loan };
+}
+
+/** A request the caller made or received (as the tool's owner). */
+export async function requireRequestParticipant(
+  ctx: AuthCtx,
+  requestId: Id<"borrowRequests">,
+): Promise<{
+  user: Doc<"users">;
+  request: Doc<"borrowRequests">;
+  role: RequestRole;
+}> {
+  const user = await requireUser(ctx);
+  const request = await ctx.db.get("borrowRequests", requestId);
+  const role = request === null ? null : requestRoleOf(user._id, request);
+  if (request === null || role === null) {
+    throw appError("NOT_FOUND");
+  }
+  return { user, request, role };
 }

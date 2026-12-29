@@ -1,4 +1,4 @@
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { ToolActivity } from "./toolRules";
 
@@ -36,3 +36,28 @@ export async function getToolActivity(
     hasOutstandingLoan: active !== null || overdue !== null,
   };
 }
+
+/**
+ * A tool's outstanding (active or overdue) loans. A tool has at most a few
+ * at once (non-overlapping, within the booking horizon), so a small bound
+ * is safe.
+ */
+export async function outstandingLoans(
+  ctx: Pick<QueryCtx, "db">,
+  toolId: Id<"tools">,
+): Promise<Doc<"loans">[]> {
+  const byStatus = (status: "active" | "overdue") =>
+    ctx.db
+      .query("loans")
+      .withIndex("by_tool_status", (q) =>
+        q.eq("toolId", toolId).eq("status", status),
+      )
+      .take(OUTSTANDING_LOAN_LIMIT);
+  const [active, overdue] = await Promise.all([
+    byStatus("active"),
+    byStatus("overdue"),
+  ]);
+  return [...active, ...overdue];
+}
+
+const OUTSTANDING_LOAN_LIMIT = 100;
