@@ -16,6 +16,7 @@ import {
   type RequestEventType,
 } from "./lib/eventKeys";
 import { signedHeaders } from "./lib/hmac";
+import { sanitizeErrorMessage, sanitizeLabel } from "./lib/sanitize";
 import { isOutstanding, isOverdue } from "./lib/loanRules";
 import {
   composeNotification,
@@ -667,5 +668,50 @@ export const listDueReminders = internalQuery({
       if (reminders.length === REMINDER_BATCH) break;
     }
     return { reminderDate: todayDate, reminders };
+  },
+});
+
+// ------------------------------------------------------------ error reports
+
+/**
+ * Records a failed n8n execution reported by lendloop-error-handler. One row
+ * per execution: a repeated report (n8n retrying the error workflow) is
+ * acknowledged without a second row. Text is sanitised before storage.
+ */
+export const recordWorkflowError = internalMutation({
+  args: {
+    workflow: v.string(),
+    executionId: v.string(),
+    errorCode: v.string(),
+    node: v.optional(v.string()),
+    mode: v.optional(v.string()),
+    message: v.optional(v.string()),
+    retryOf: v.optional(v.string()),
+    eventKey: v.optional(v.string()),
+  },
+  returns: v.object({ recorded: v.boolean() }),
+  handler: async (ctx, args) => {
+    const existing = await ctx.db
+      .query("workflowErrors")
+      .withIndex("by_execution", (q) => q.eq("executionId", args.executionId))
+      .first();
+    if (existing !== null) return { recorded: false };
+    await ctx.db.insert("workflowErrors", {
+      workflow: sanitizeLabel(args.workflow),
+      executionId: args.executionId,
+      errorCode: args.errorCode,
+      ...(args.node !== undefined && { node: sanitizeLabel(args.node) }),
+      ...(args.mode !== undefined && { mode: sanitizeLabel(args.mode, 32) }),
+      ...(args.message !== undefined && {
+        message: sanitizeErrorMessage(args.message),
+      }),
+      ...(args.retryOf !== undefined && { retryOf: args.retryOf }),
+      ...(args.eventKey !== undefined && { eventKey: args.eventKey }),
+      createdAt: Date.now(),
+    });
+    console.warn(
+      `[automation] n8n execution ${args.executionId} failed in ${sanitizeLabel(args.workflow)}: ${args.errorCode}`,
+    );
+    return { recorded: true };
   },
 });

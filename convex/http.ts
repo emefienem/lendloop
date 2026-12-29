@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { env, httpAction } from "./_generated/server";
 import {
   parseClaimBody,
+  parseErrorBody,
   parseOverdueBody,
   parseResultBody,
 } from "./lib/automationPayloads";
@@ -94,6 +95,28 @@ http.route({
       await ctx.runQuery(internal.automation.listDueReminders, {
         today: today(),
       }),
+    );
+  }),
+});
+
+/**
+ * lendloop-error-handler reports a failed n8n execution, so failures are
+ * visible to admins in LendLoop rather than only in n8n's execution list.
+ */
+http.route({
+  path: "/automation/error",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const signed = await readSignedJson(
+      request,
+      env.N8N_INBOUND_SECRET,
+      "/automation/error",
+    );
+    if (!signed.ok) return signed.response;
+    const args = parseErrorBody(signed.body);
+    if (args === null) return jsonResponse({ error: "invalid_payload" }, 400);
+    return jsonResponse(
+      await ctx.runMutation(internal.automation.recordWorkflowError, args),
     );
   }),
 });

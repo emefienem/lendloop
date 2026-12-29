@@ -88,3 +88,72 @@ export function parseOverdueBody(body: unknown) {
   }
   return { executionId };
 }
+
+const ERROR_FIELD_LIMITS = {
+  workflow: 100,
+  node: 100,
+  mode: 32,
+  message: 2000,
+} as const;
+
+/**
+ * Body of an error report from lendloop-error-handler. Free-text fields are
+ * length-checked here and sanitised before storage.
+ */
+export function parseErrorBody(body: unknown) {
+  if (!isObject(body)) return null;
+  const {
+    workflow,
+    executionId,
+    node,
+    errorCode,
+    message,
+    mode,
+    retryOf,
+    eventKey,
+  } = body;
+  const optionalText = (value: unknown, max: number) =>
+    value === undefined ||
+    value === null ||
+    (typeof value === "string" && value.length <= max);
+  if (
+    typeof workflow !== "string" ||
+    workflow.length === 0 ||
+    workflow.length > ERROR_FIELD_LIMITS.workflow
+  )
+    return null;
+  if (
+    typeof executionId !== "string" ||
+    !EXECUTION_ID_PATTERN.test(executionId)
+  )
+    return null;
+  if (typeof errorCode !== "string" || !ERROR_CODE_PATTERN.test(errorCode))
+    return null;
+  if (!optionalText(node, ERROR_FIELD_LIMITS.node)) return null;
+  if (!optionalText(mode, ERROR_FIELD_LIMITS.mode)) return null;
+  if (!optionalText(message, ERROR_FIELD_LIMITS.message)) return null;
+  if (
+    retryOf !== undefined &&
+    retryOf !== null &&
+    (typeof retryOf !== "string" || !EXECUTION_ID_PATTERN.test(retryOf))
+  ) {
+    return null;
+  }
+  if (
+    eventKey !== undefined &&
+    eventKey !== null &&
+    (typeof eventKey !== "string" || !KEY_PATTERN.test(eventKey))
+  ) {
+    return null;
+  }
+  return {
+    workflow,
+    executionId,
+    errorCode,
+    ...(typeof node === "string" && { node }),
+    ...(typeof mode === "string" && { mode }),
+    ...(typeof message === "string" && { message }),
+    ...(typeof retryOf === "string" && { retryOf }),
+    ...(typeof eventKey === "string" && { eventKey }),
+  };
+}

@@ -129,6 +129,8 @@ export default defineSchema({
     completedAt: v.optional(v.number()),
     // A code such as `n8n_timeout`, never a raw provider message.
     lastErrorCode: v.optional(v.string()),
+    // Admin retries of a failed event; capped (convex/lib/retryPolicy.ts).
+    manualRetries: v.optional(v.number()),
   })
     .index("by_key", ["key"])
     .index("by_status_next", ["status", "nextAttemptAt"])
@@ -142,6 +144,10 @@ export default defineSchema({
     executionId: v.string(),
     node: v.optional(v.string()),
     errorCode: v.string(),
+    // Sanitised (convex/lib/sanitize.ts) and truncated; never raw payloads.
+    message: v.optional(v.string()),
+    mode: v.optional(v.string()),
+    retryOf: v.optional(v.string()),
     eventKey: v.optional(v.string()),
     createdAt: v.number(),
     resolvedAt: v.optional(v.number()),
@@ -173,6 +179,7 @@ export default defineSchema({
       v.literal("borrowRequest"),
       v.literal("loan"),
       v.literal("automationEvent"),
+      v.literal("workflowError"),
     ),
     targetId: v.string(),
     metadata: v.optional(auditMetadata),

@@ -27,6 +27,7 @@ import type * as lib_outbox from "../lib/outbox.js";
 import type * as lib_permissions from "../lib/permissions.js";
 import type * as lib_requestRules from "../lib/requestRules.js";
 import type * as lib_retryPolicy from "../lib/retryPolicy.js";
+import type * as lib_sanitize from "../lib/sanitize.js";
 import type * as lib_signedRequest from "../lib/signedRequest.js";
 import type * as lib_toolActivity from "../lib/toolActivity.js";
 import type * as lib_toolRules from "../lib/toolRules.js";
@@ -62,6 +63,7 @@ declare const fullApi: ApiFromModules<{
   "lib/permissions": typeof lib_permissions;
   "lib/requestRules": typeof lib_requestRules;
   "lib/retryPolicy": typeof lib_retryPolicy;
+  "lib/sanitize": typeof lib_sanitize;
   "lib/signedRequest": typeof lib_signedRequest;
   "lib/toolActivity": typeof lib_toolActivity;
   "lib/toolRules": typeof lib_toolRules;
