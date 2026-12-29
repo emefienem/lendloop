@@ -69,15 +69,15 @@ Exact versions are in `package-lock.json`; this table records why each was chose
 
 Every public function takes validated IDs only; caller identity, owner and borrower IDs are derived on the server.
 
-| Module       | Public (authenticated unless noted)                                                                                                | Internal                                                                                                       |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `users`      | `ensure`, `me`                                                                                                                     | `promoteToAdmin` (CLI only)                                                                                    |
-| `tools`      | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive`      |                                                                                                                |
-| `requests`   | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get`                                                                |                                                                                                                |
-| `loans`      | `mine`, `get`, `markReturned`                                                                                                      | `markOverdue` (daily cron)                                                                                     |
-| `admin`      | `listLoans`, `searchTools`, `removeTool`, `setTrusted`, `listEvents`, `retryEvent`                                                 |                                                                                                                |
-| `automation` |                                                                                                                                    | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
-| `http`       | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n) |                                                                                                                |
+| Module       | Public (authenticated unless noted)                                                                                                                                                                    | Internal                                                                                                       |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `users`      | `ensure`, `me`                                                                                                                                                                                         | `promoteToAdmin` (CLI only)                                                                                    |
+| `tools`      | `listPublic` (unauthenticated, `{name, category}` only), `browse`, `get`, `mine`, `create`, `update`, `setLending`, `archive`                                                                          |                                                                                                                |
+| `requests`   | `create`, `cancel`, `approve`, `decline`, `mine`, `incoming`, `get`                                                                                                                                    |                                                                                                                |
+| `loans`      | `mine`, `get`, `markReturned`                                                                                                                                                                          | `markOverdue` (daily cron)                                                                                     |
+| `admin`      | `listLoans`, `listTools`, `searchTools`, `removeTool`, `listUsers`, `setTrusted`, `listAudit`, `automationSummary`, `listAutomationEvents`, `retryEvent`, `listWorkflowErrors`, `resolveWorkflowError` |                                                                                                                |
+| `automation` |                                                                                                                                                                                                        | `enqueue`, `dispatch` (action, cron), `claim`, `recordResult`, `listOverdueForReminder`, `recordWorkflowError` |
+| `http`       | `POST /automation/claim`, `POST /automation/result`, `POST /automation/overdue`, `POST /automation/error` (all HMAC-signed by n8n)                                                                     |                                                                                                                |
 
 `lib/` inside `convex/` holds the authorization helpers, date logic, status transitions, idempotency keys and HMAC code, all pure and unit-tested.
 
@@ -262,7 +262,7 @@ sequenceDiagram
 ```
 
 - **Data minimisation.** The webhook carries only the event key, type and send time. Recipient name and email, the subject and the text are returned by the claim, built from current data, so a notification never describes a request that has since changed.
-- **Delivery and retries.** The dispatcher runs immediately after each event is written and every minute (cron). A non-2xx response, timeout or network error returns the event to `pending` with backoff of 1, 5, 15 and 60 minutes; after 5 attempts it becomes `failed` (about 81 minutes of n8n downtime). Permanent errors (a rejected signature, 4xx other than 404/408/429) go straight to `failed`, since retrying cannot fix them. Expired leases (a dispatch or claim that never finished) count as a failed attempt. `failed` events wait for an admin retry (Phase 12); none are retried forever.
+- **Delivery and retries.** The dispatcher runs immediately after each event is written and every minute (cron). A non-2xx response, timeout or network error returns the event to `pending` with backoff of 1, 5, 15 and 60 minutes; after 5 attempts it becomes `failed` (about 81 minutes of n8n downtime). Permanent errors (a rejected signature, 4xx other than 404/408/429) go straight to `failed`, since retrying cannot fix them. Expired leases (a dispatch or claim that never finished) count as a failed attempt. `failed` events wait for an admin retry (section 6a); none are retried forever.
 - **Counting attempts.** `attempts` rises once per delivery attempt: when the dispatcher leases an event, or when n8n claims it from `pending` or from an expired claim (n8n triggered without a new dispatch, for example by a duplicate webhook). A claim straight after a dispatch is not counted twice. A claim that would exceed 5 attempts marks the event `failed` (`attempt_limit_reached`) instead, so no sequence of claims and failed results can retry indefinitely.
 - **State transitions** (the only writes to `status`):
 
@@ -278,7 +278,7 @@ sequenceDiagram
   | `claimed`                                   | `pending` / `failed` | result `failed` (retryable or not) or lease expired                                              |
   | `claimed`                                   | `cancelled`          | result-time recheck finds the request has moved on                                               |
   | `pending`, `dispatching`, `claimed`         | `cancelled`          | an approved loan is cancelled before its start (its approval notice is withdrawn)                |
-  | `failed`                                    | `pending`            | admin retry (Phase 12, audited)                                                                  |
+  | `failed`                                    | `pending`            | admin retry (section 6a, audited)                                                                |
 
   `completed` and `cancelled` are final.
 
@@ -307,7 +307,24 @@ The **ledger lives in Convex, not in n8n's execution history**:
 
 **Limits of the guarantee.** A return can still happen between a claim and an external send, and a crash between sending and recording can cause a second send. The mock sink is a Convex mutation that rechecks the loan and dedupes by key in one transaction, so neither happens there. A real email provider would need its own idempotency support to narrow the second risk.
 
-**Errors.** The error workflow records workflow name, execution ID and an error code. Permanent validation and authorization errors are not retried.
+## 6a. Failures, inspection and recovery (built and verified in Phase 12)
+
+Two kinds of failure, both visible to admins on **Admin → Automation**:
+
+1. **Outbox events that used up their attempts** (`automationEvents.status = failed`, with `lastErrorCode`). Listed with key, type, attempts and last error. No personal data is shown or stored on the event.
+2. **Failed n8n executions.** Both workflows set `settings.errorWorkflow` to `lendloop-error-handler` (id `LendLoopErrors`): Error Trigger → a Code node that builds a short report and signs it with `N8N_INBOUND_SECRET` → `POST /automation/error` (3 tries, 2 s apart). Convex verifies the signature and shape (`parseErrorBody`), then `recordWorkflowError` stores workflow, execution ID, node, mode, retry-of, a machine-readable `errorCode` (`http_400`, `timeout`, `connection_failed`, `node_failed`) and the message after `sanitizeErrorMessage` (emails, bearer/basic credentials, `v1=` signatures, JWTs, `sk_`/`pk_` keys and long hex strings redacted; control characters removed; 300 characters max). One row per execution ID, so n8n retrying the report adds nothing. The full detail stays in n8n's execution log (failed executions are always saved).
+
+**Retry, bounded.** `admin.retryEvent` accepts only a `failed` event, resets it to `pending` with 0 attempts and kicks the dispatcher. Each event can be retried `MAX_MANUAL_RETRIES` = 3 times, so the most delivery attempts any event can ever get is 5 × (1 + 3) = 20. A reminder can be retried only on its own day (any other day's claim is refused anyway; that day's normal run covers the loan). Duplicate sends are still prevented by the claim ledger, not by the retry. Every retry writes `automation.event_retried` (type, previous error, retry number) to the audit log.
+
+**Resolve.** `admin.resolveWorkflowError` marks an error as dealt with (audited `automation.error_resolved`, a no-op when repeated). Resolving retries nothing; it is bookkeeping for the admin.
+
+**No loops.** The error handler has no error workflow of its own, so a failed report is not reported again; it stays in n8n's execution list. Requests that n8n's webhook rejects (bad signature, bad payload) answer 401/400 without failing the execution, so unsigned traffic cannot fill `workflowErrors`. Nothing retries automatically after `failed`.
+
+**If Convex is unreachable** (expected behaviour, not tested live) while n8n is running, the HTTP nodes fail after 3 tries, the error handler's report fails too and is visible only in n8n. The outbox side still recovers on its own: a claimed event whose lease expires returns to `pending` and is retried by the dispatcher, within its attempt limit.
+
+**Local demo data.** `npx convex run devTools:seedFailedEvent` creates a demo overdue loan whose approval notification is already `failed` (as after 81 minutes of n8n downtime), for trying the retry. `clearDemoData` also removes its event and audit entries.
+
+**Verified live (Phase 12):** a signed event that Convex refuses at `/claim` made n8n execution 122 fail at "Claim event" after 3 tries; the error handler reported it and Convex stored one sanitised row (`http_400`, node "Claim event", mode "webhook"). Replaying the same report returned `recorded: false`; a report signed with the wrong secret got 401 and a malformed one 400. From Admin → Automation, retrying a seeded failed `request.approved` event reset it for delivery (it was `completed` within 2 seconds, too fast to observe `pending`; the transition itself is covered by tests). It completed on the first fresh attempt (n8n execution 124) with `manualRetries` 1, exactly one mock notification and one `automation.event_retried` audit entry (retry 1, previous error kept). A second retry of the completed event was refused (`CONFLICT`). Resolving the execution 122 error moved it to Resolved errors with the admin's name. `clearDemoData` then removed the demo users, listing, request, loan, event, notification and audit entry, and nothing else.
 
 **Data sent:** recipient email, tool name, dates, event type.
 
