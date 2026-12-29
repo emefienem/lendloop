@@ -348,6 +348,29 @@ Two kinds of failure, both visible to admins on **Admin → Automation**:
 - Live: a script that sends valid, invalid, expired and replayed requests to the running n8n and Convex.
 - E2E (Playwright): the critical flows, using Clerk test users.
 
+## 7a. Content Security Policy and accessibility (built and verified in Phase 13)
+
+**CSP.** `proxy.ts` builds a fresh policy per request (`lib/csp.ts`, unit-tested) and sets it on both the request (Next.js and `<ClerkProvider dynamic>` read the nonce from it) and the response. All pages are therefore rendered per request.
+
+| Directive                   | Value                                                                                                                                          | Why                                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `script-src`                | `'self' 'nonce-…' 'strict-dynamic'` (+ `'unsafe-eval'` in development only, for React's debug stacks)                                          | Only scripts the server rendered can run; they may load what they need       |
+| `connect-src`               | `'self'`, the Clerk Frontend API host (decoded from the publishable key), the Convex URL (HTTP and WebSocket), `https://*.protect.clerk.com:*` | Clerk, Convex realtime, and Clerk Protect's probes (which use several ports) |
+| `style-src`                 | `'self' 'unsafe-inline'`                                                                                                                       | Clerk injects its component styles at runtime without a nonce                |
+| `img-src`                   | `'self' data: https://img.clerk.com`                                                                                                           | Avatars                                                                      |
+| `frame-src`                 | `https://challenges.cloudflare.com https://*.protect.clerk.com`                                                                                | Clerk's bot protection on sign-up                                            |
+| `worker-src`                | `'self' blob:`                                                                                                                                 | Clerk                                                                        |
+| others                      | `default-src 'self'`, `font-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `frame-ancestors 'none'`                |                                                                              |
+| `upgrade-insecure-requests` | production with an `https://` Convex URL only                                                                                                  | Would break a local production build against `http://127.0.0.1`              |
+
+Clerk's built-in `contentSecurityPolicy` option was not used: its defaults add Stripe, Google Maps and `http:`/`https:` script sources that this app does not need, and merging can only add sources.
+
+**Verified (Phase 13):** in development (signed in, in the browser pane) and in a production build (`next start`, signed out, headless Chrome) no CSP violations on any page, including Clerk's user menu, sign-in and sign-up. Every script tag on a page carries the nonce except Clerk Protect's, which Clerk's nonced script loads (`'strict-dynamic'`). Injected markup is refused: an inline event handler and a parser-inserted script did not run. The production header has no `'unsafe-eval'`. Not verified: Google sign-in end to end and the Turnstile challenge (neither was triggered).
+
+**Accessibility.** A skip link (first Tab stop) moves focus to `main`, which every page has. Form validation checks every field, links each message with `aria-describedby`, marks fields `aria-invalid`, and moves focus to the first invalid field in page order; server errors are announced with `role="alert"`. Confirmation dialogs (Radix) trap focus, start on the safe option and return focus to their trigger. A custom 404 page replaces Next's default.
+
+**Verified (Phase 13):** axe-core 4.14 (WCAG 2.1 A/AA plus best practices) reports no violations on any signed-in page, the landing page or the 404 page. Fixed along the way: heading levels (list headings were `h3` directly under `h1`), destructive text contrast (now red-700, at least 4.5:1 on its tinted background), and the 404 page's missing `main`. Clerk's own sign-in/sign-up widget has one finding, the "Secured by" text on its orange "Development mode" strip, which appears only with development keys. Keyboard: skip link, tab order, the category select (arrow keys and Enter) and dialogs (Tab stays inside, Escape returns focus) all checked. At 375 px wide no page scrolls horizontally; the navigation strips scroll on their own. Not tested: screen readers themselves (VoiceOver), and dark mode, which the app does not enable.
+
 ## 8. Phases and verification gates
 
 | Phase                     | You verify before we continue                             |
