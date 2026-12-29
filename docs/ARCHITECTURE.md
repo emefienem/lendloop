@@ -287,7 +287,23 @@ sequenceDiagram
 - **Delivery channel: mock, not real email or Slack.** The assignment allows "a logged mock notification", and that is what is implemented. Nothing is emailed or posted anywhere. The "Deliver notification (mock)" node sends nothing externally; reporting `sent` makes Convex store the subject, text and recipient in `mockNotifications`, one row per event key. That table is the record of what would have been sent. n8n's execution data keeps only non-identifying details for this step. To use a real channel, replace that node with an email or Slack node using n8n credentials, report `failed` with `retryable` set from the provider's answer, and rely on the provider's own idempotency key for the remaining risk of a send that succeeds but whose result is never recorded (see "Limits of the guarantee").
 - **Verified live:** round trip on first attempt; duplicate webhook deliveries and replayed claims produce no second notification; with n8n stopped, the business action still commits and its event waits in `pending`, then is delivered after n8n returns. The first deploy of the dispatcher also drained the 10 events queued since Phase 6: 4 were delivered, and 6 whose requests had since moved on (declined, cancelled, or a loan already returned) were cancelled as `no_longer_applicable` instead of sending stale news.
 
-**Reminders.** n8n fetches overdue loans daily (selected with `isOverdue`, not by stored status), then claims each with key `loan:<id>:overdue:<date>`. The claim mutation rechecks `isOverdue`; a returned loan is never claimed. Events pulled this way are not pushed by the dispatcher.
+**Overdue reminders as built (Phase 11).** Pulled by n8n, decided by Convex:
+
+1. `lendloop-overdue-reminders` runs daily at 09:07 (Africa/Lagos), or on demand from its "Run now (manual recovery)" trigger, for example after n8n was down at 09:07.
+2. It sends a signed `POST /automation/overdue`. Convex picks **today in `APP_TIMEZONE`** itself and returns up to 200 overdue loans, each with the key `loan:<id>:overdue:<today>`. Loans are selected with `isOverdue` on the dates (both `active` past due and stored `overdue`), so a stale stored status neither adds nor hides a loan; loans already reminded today are left out.
+3. For each key n8n claims, delivers (mock) only if claimed, and reports the result, through the same ledger as request notifications.
+
+The **ledger lives in Convex, not in n8n's execution history**:
+
+- The first claim of a key creates the reminder event (already `claimed`, attempt 1). Later claims of the same key get `in_progress` or `already_completed`, so reruns, retries, overlapping executions and replays send nothing more.
+- A claim (and the result) rechecks that the key's date is today and the loan is still unreturned and overdue; otherwise `no_longer_applicable`. A key for any other date is refused without creating anything.
+- Returning a loan cancels its undelivered reminder, so a reminder claimed just before the return is never recorded.
+- One reminder per loan per day: the first claim of a new day retires the previous days' undelivered reminder for that loan (`superseded_by_newer_reminder`).
+- A retryable send failure returns the event to `pending`; the next run the same day claims it again (counted as an attempt, within the limit of 5). The dispatcher never pushes reminder events.
+
+**Local demo data.** Overdue loans can only exist in the past, so `convex/devTools.ts` provides `seedOverdueLoan` and `clearDemoData` (internal, CLI only) that create and remove a clearly labelled demo lender, borrower (`@example.invalid` emails) and paused listing. Both refuse to run unless `CONVEX_CLOUD_URL` is a local address.
+
+**Verified live (Phase 11):** first run delivered one reminder (attempt 1); a second run the same day found nothing due; three simultaneous signed claims for one reminder gave exactly one `claimed`; replayed claims got `already_completed`; a returned loan was not listed and its claim got `no_longer_applicable`. `clearDemoData` restored the database to its prior counts. n8n's CLI `execute` needs a Manual Trigger and a separate task-broker port (`N8N_RUNNERS_BROKER_PORT`) while the main instance runs.
 
 **Limits of the guarantee.** A return can still happen between a claim and an external send, and a crash between sending and recording can cause a second send. The mock sink is a Convex mutation that rechecks the loan and dedupes by key in one transaction, so neither happens there. A real email provider would need its own idempotency support to narrow the second risk.
 
