@@ -161,7 +161,11 @@ Public data comes from one query that returns only `{ name, category }`, enforce
 - Borrowers may cancel pending requests, or approved ones before the start date. Cancelling an approved request also cancels its loan (`cancelled`), and triggers the notification handling in section 6.
 - Only the lender marks a return. Repeating it does nothing.
 - Name and category are locked while a request is pending or a loan is outstanding. Condition is locked while a loan is outstanding. Description stays editable; each loan keeps a snapshot.
-- Deleting a listing archives it, blocked by pending requests or outstanding loans.
+- Deleting a listing archives it, blocked by pending requests or outstanding loans. Repeating a delete is a no-op (no second audit entry).
+- **Listing input** (`convex/lib/toolRules.ts`, shared by server and form): name 2–80 characters on one line, description 10–500 characters; control characters are stripped and whitespace normalised before lengths are checked. Category and condition must be known values. Each owner may have at most 50 live listings.
+- **Paused listings** (`isLendingEnabled: false`) disappear from the public list and Browse but stay in My listings.
+- **What each audience sees.** Visitors: name and category only (`tools.listPublic`, enforced by its return validator; no IDs). Signed-in members browsing: name, category, condition, description, a "Your listing" flag and a "Trusted lender" badge, but never the owner's name, email or ID. The owner is revealed to a borrower only through an approved loan (Phase 7).
+- **Public list size.** The landing page shows the newest 60 listed tools; Browse is paginated (at most 50 per page, enforced on the server).
 - Admin removal archives the listing and declines pending requests. Loan history stays.
 - Creating a request requires a verified email.
 
