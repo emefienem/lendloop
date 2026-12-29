@@ -28,7 +28,11 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8">
+      <main
+        id="main"
+        tabIndex={-1}
+        className="focus:outline-none mx-auto w-full max-w-5xl flex-1 px-4 py-8"
+      >
         <AccountGate>{children}</AccountGate>
       </main>
     </div>

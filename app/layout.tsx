@@ -20,6 +20,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={cn("font-sans", geist.variable)}>
       <body className="min-h-dvh antialiased">
+        <a
+          href="#main"
+          className="sr-only rounded-md bg-background px-3 py-2 text-sm font-medium shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:ring-3 focus:ring-ring/50 focus:outline-none"
+        >
+          Skip to main content
+        </a>
         {/* `dynamic` renders per request so Clerk's script tags get the
             CSP nonce set in proxy.ts. */}
         <ClerkProvider dynamic>

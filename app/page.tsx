@@ -5,7 +5,7 @@ export default function Home() {
   return (
     <div className="flex min-h-dvh flex-col">
       <PublicHeader />
-      <main className="flex-1">
+      <main id="main" tabIndex={-1} className="focus:outline-none flex-1">
         <section className="mx-auto max-w-5xl px-4 pt-16 pb-12 sm:pt-24">
           <p className="text-sm font-medium text-muted-foreground">LendLoop</p>
           <h1 className="mt-2 max-w-2xl text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
