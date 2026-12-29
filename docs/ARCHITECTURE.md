@@ -52,7 +52,7 @@ Exact versions are in `package-lock.json`; this table records why each was chose
 
 | Table            | Key fields                                                                                                                                           | Indexes                                               |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| users            | tokenIdentifier, email, name, role, isTrusted                                                                                                        | by_token                                              |
+| users            | tokenIdentifier, clerkUserId, email, emailVerified, name, role, isTrusted                                                                            | by_token, by_clerk_user                               |
 | tools            | ownerId, name, category, condition, description, isLendingEnabled, archivedAt                                                                        | by_owner, by_listed_category                          |
 | borrowRequests   | toolId, ownerId, borrowerId, startDate, endDate, message, status, decidedAt                                                                          | by_borrower, by_owner_status, by_tool_status          |
 | loans            | toolId, lenderId, borrowerId, requestId, toolSnapshot, startDate, dueDate, returnedAt, status                                                        | by_tool_status, by_status_due, by_lender, by_borrower |
@@ -115,7 +115,28 @@ Convex maps these standard claims to `identity.name`, `identity.email` and `iden
 - Custom claims share a 1.2 KB cookie budget; three short strings stay well within it. Avatars, phone numbers and organisations are deliberately not added.
 - A missing claim is reported as missing (`null`), never as `false`.
 
-Every function goes through `requireUser`, `requireAdmin`, `requireToolOwner` or `requireLoanParticipant`.
+**Provisioning.** After Convex accepts the token, the client calls `users.ensure` (no arguments). It inserts the user on first sign-in with `role: "user"` and `isTrusted: false`, writes a `user.created` audit record, and afterwards only syncs `name`, `email` and `emailVerified` from the token. A missing `email_verified` claim is stored as unverified. Uniqueness on `tokenIdentifier` comes from an index lookup inside the mutation, so concurrent first calls cannot create two rows.
+
+**First admin.** Roles change only through the internal `users.setRole`, which clients cannot call. After the person has signed in once:
+
+```bash
+npx convex run users:setRole '{"clerkUserId":"user_...","role":"admin"}'
+```
+
+The change is audited as `user.role_changed` with no actor and `source: "cli"`.
+
+**Helpers** (`convex/lib/auth.ts`). Every public function starts with one of them; the lint rule `@convex-dev/require-access-control` fails the build otherwise.
+
+| Helper                           | Returns                           | Fails with                                           |
+| -------------------------------- | --------------------------------- | ---------------------------------------------------- |
+| `requireIdentity`                | verified Clerk identity           | `UNAUTHENTICATED`                                    |
+| `requireUser`                    | caller's user row                 | `UNAUTHENTICATED`, `USER_NOT_PROVISIONED`            |
+| `requireAdmin`                   | caller, if admin                  | `FORBIDDEN`                                          |
+| `requireToolOwner(toolId)`       | caller and tool                   | `NOT_FOUND` if missing or not the owner              |
+| `requireLoanParticipant(loanId)` | caller, loan, `lender`/`borrower` | `NOT_FOUND` if missing or not a participant          |
+| `requireLoanLender(loanId)`      | caller and loan                   | `FORBIDDEN` for the borrower, `NOT_FOUND` for others |
+
+The rules themselves (`isAdmin`, `ownsTool`, `loanRoleOf`) are pure functions in `convex/lib/permissions.ts`, so no permission logic is written twice. Admins are not owners or participants: admin views go through separate `requireAdmin` functions. Errors are `ConvexError({ code, message })` with user-safe messages (`convex/lib/errors.ts`).
 
 `requests.approve({ requestId })` works like this:
 
