@@ -76,7 +76,7 @@ sequenceDiagram
   C-->>N: claimToken + notification content (or "already completed")
   N->>N: send (mock channel)
   N->>C: POST /automation/result (signed, with claimToken)
-  Note over C: event completed; a repeat or late result is rejected
+  Note over C: event completed, and a repeat or late result is rejected
 ```
 
 Convex is the source of truth: n8n holds no state of its own, so duplicates, retries and replays are absorbed by the claim ledger in Convex. Failed events are visible and retryable from **Admin → Automation**.
