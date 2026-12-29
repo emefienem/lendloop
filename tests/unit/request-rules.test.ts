@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isOverdue } from "../../convex/lib/loanRules";
+import {
+  canBorrowerCancel,
+  isOverdue,
+  loanPhase,
+} from "../../convex/lib/loanRules";
 import {
   latestEndDate,
   normalizeRequestMessage,
@@ -94,5 +98,40 @@ describe("isOverdue (derived, never stored as the source of truth)", () => {
     expect(isOverdue({ ...loan, status: "cancelled" }, "2027-04-01")).toBe(
       false,
     );
+  });
+});
+
+describe("loanPhase and canBorrowerCancel", () => {
+  const loan = {
+    status: "active" as const,
+    startDate: "2027-03-10",
+    dueDate: "2027-03-12",
+  };
+
+  it("derives upcoming, ongoing and overdue from the dates", () => {
+    expect(loanPhase(loan, "2027-03-09")).toBe("upcoming");
+    expect(loanPhase(loan, "2027-03-10")).toBe("ongoing");
+    expect(loanPhase(loan, "2027-03-12")).toBe("ongoing");
+    expect(loanPhase(loan, "2027-03-13")).toBe("overdue");
+  });
+
+  it("reports returned and cancelled regardless of dates", () => {
+    expect(loanPhase({ ...loan, returnedAt: 1 }, "2027-04-01")).toBe(
+      "returned",
+    );
+    expect(loanPhase({ ...loan, status: "returned" }, "2027-04-01")).toBe(
+      "returned",
+    );
+    expect(loanPhase({ ...loan, status: "cancelled" }, "2027-03-09")).toBe(
+      "cancelled",
+    );
+  });
+
+  it("lets the borrower cancel only before the first day", () => {
+    expect(canBorrowerCancel(loan, "2027-03-09")).toBe(true);
+    expect(canBorrowerCancel(loan, "2027-03-10")).toBe(false);
+    expect(
+      canBorrowerCancel({ ...loan, status: "cancelled" }, "2027-03-09"),
+    ).toBe(false);
   });
 });
