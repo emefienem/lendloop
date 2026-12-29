@@ -341,4 +341,217 @@ describe("devTools (local demo data)", () => {
     }));
     expect(leftovers).toEqual({ users: 0, loans: 0, events: 0, mock: 0 });
   });
+
+  it("seeds an approval race whose outcome clearDemoData removes entirely", async () => {
+    const t = newTest();
+    process.env.CONVEX_CLOUD_URL = "http://127.0.0.1:3210";
+    await insertUser(t, "user_real");
+    const before = await counts(t);
+    const { lenderTokenIdentifier, requestIds } = await t.mutation(
+      internal.devTools.seedApprovalRace,
+      {},
+    );
+    const asLender = t.withIdentity({
+      issuer: "lendloop-demo",
+      subject: "demo_lender",
+      tokenIdentifier: lenderTokenIdentifier,
+    });
+    const outcomes = await Promise.allSettled(
+      requestIds.map((requestId) =>
+        asLender.mutation(api.requests.approve, { requestId }),
+      ),
+    );
+    // In-process the approvals may serialise; the invariant is the same.
+    expect(outcomes.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    const state = await t.query(internal.devTools.raceState, { requestIds });
+    expect(state.statuses.sort()).toEqual(["approved", "declined"]);
+    expect(state.loans).toBe(1);
+
+    await t.mutation(internal.devTools.clearDemoData, {});
+    expect(await counts(t)).toEqual(before);
+  });
 });
+
+describe("devTools.clearE2eData", () => {
+  const email = "lendloop-e2e-lender+clerk_test@example.com";
+
+  it("removes a test user's account, listings and audit entries exactly", async () => {
+    const t = newTest();
+    process.env.CONVEX_CLOUD_URL = "http://127.0.0.1:3210";
+    await insertUser(t, "user_real");
+    const before = await counts(t);
+    const asTester = t.withIdentity(
+      identityFor("user_e2e", {
+        email,
+        email_verified: true,
+        name: "E2E Lender",
+      }),
+    );
+    await asTester.mutation(api.users.ensure, {});
+    await asTester.mutation(api.tools.create, {
+      name: "E2E drill",
+      category: "power_tools",
+      condition: "good",
+      description: "Created by the cleanup test.",
+    });
+    expect((await counts(t)).audits).toBeGreaterThan(before.audits);
+
+    await t.mutation(internal.devTools.clearE2eData, { emails: [email] });
+    expect(await counts(t)).toEqual(before);
+  });
+
+  it("deletes nothing when a real member is involved", async () => {
+    const t = newTest();
+    process.env.CONVEX_CLOUD_URL = "http://127.0.0.1:3210";
+    const adminId = await insertUser(t, "user_admin", { role: "admin" });
+    const realId = await insertUser(t, "user_real");
+    const asTester = t.withIdentity(identityFor("user_e2e", { email }));
+    await asTester.mutation(api.users.ensure, {});
+    const toolId = await asTester.mutation(api.tools.create, {
+      name: "E2E drill",
+      category: "power_tools",
+      condition: "good",
+      description: "Created by the cleanup test.",
+    });
+
+    // A real member requests the test listing...
+    const tester = await t.run(async (ctx) =>
+      (await ctx.db.query("users").take(10)).find((u) => u.email === email),
+    );
+    await t.run((ctx) =>
+      ctx.db.insert("borrowRequests", {
+        toolId,
+        ownerId: tester!._id,
+        borrowerId: realId,
+        startDate: "2027-03-20",
+        endDate: "2027-03-21",
+        status: "pending",
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    );
+    let before = await counts(t);
+    await expect(
+      t.mutation(internal.devTools.clearE2eData, { emails: [email] }),
+    ).rejects.toThrow(/outside the demo\/test set/);
+    expect(await counts(t)).toEqual(before);
+
+    // ...or borrowed it (a loan with a real party): also refused.
+    await t.run(async (ctx) => {
+      const r = await ctx.db.query("borrowRequests").first();
+      await ctx.db.delete("borrowRequests", r!._id);
+    });
+    await insertLoan(t, toolId, tester!._id, realId);
+    await t.run(async (ctx) => {
+      const loan = await ctx.db.query("loans").first();
+      const request = await ctx.db.get("borrowRequests", loan!.requestId);
+      // insertLoan's request is between the same two users; keep only the loan
+      // as the cross-party record under test.
+      await ctx.db.patch("borrowRequests", request!._id, {
+        borrowerId: tester!._id,
+      });
+    });
+    before = await counts(t);
+    await expect(
+      t.mutation(internal.devTools.clearE2eData, { emails: [email] }),
+    ).rejects.toThrow(/outside the demo\/test set/);
+    expect(await counts(t)).toEqual(before);
+
+    // ...or an admin acted on it: also refused.
+    await t.run(async (ctx) => {
+      const loan = await ctx.db.query("loans").first();
+      await ctx.db.delete("borrowRequests", loan!.requestId);
+      await ctx.db.delete("loans", loan!._id);
+      await ctx.db.insert("auditLogs", {
+        actorId: adminId,
+        action: "tool.admin_removed",
+        targetType: "tool",
+        targetId: toolId,
+        createdAt: 0,
+      });
+    });
+    before = await counts(t);
+    await expect(
+      t.mutation(internal.devTools.clearE2eData, { emails: [email] }),
+    ).rejects.toThrow(/outside the demo\/test set/);
+    expect(await counts(t)).toEqual(before);
+  });
+
+  it("leaves unrelated users' data untouched", async () => {
+    const t = newTest();
+    process.env.CONVEX_CLOUD_URL = "http://127.0.0.1:3210";
+    // Real activity: a listing, a request between real members, its outbox
+    // event, mock notification and audit entries.
+    const ownerId = await insertUser(t, "user_owner", {
+      email: "real.owner@example.com",
+    });
+    const borrowerId = await insertUser(t, "user_borrower", {
+      email: "real.borrower@example.com",
+    });
+    const realTool = await insertTool(t, ownerId);
+    await t
+      .withIdentity(identityFor("user_borrower"))
+      .mutation(api.requests.create, {
+        toolId: realTool,
+        startDate: dayFromToday(1),
+        endDate: dayFromToday(2),
+      });
+    await t.run(async (ctx) => {
+      const event = await ctx.db.query("automationEvents").first();
+      await ctx.db.insert("mockNotifications", {
+        eventKey: event!.key,
+        type: event!.type,
+        recipientId: ownerId,
+        subject: "New request",
+        body: "A real notification.",
+        createdAt: 0,
+      });
+    });
+    const before = await counts(t);
+
+    // Test and demo activity alongside it, then both cleanups.
+    const asTester = t.withIdentity(identityFor("user_e2e", { email }));
+    await asTester.mutation(api.users.ensure, {});
+    await asTester.mutation(api.tools.create, {
+      name: "E2E drill",
+      category: "power_tools",
+      condition: "good",
+      description: "Created by the cleanup test.",
+    });
+    await t.mutation(internal.devTools.seedApprovalRace, {});
+    await t.mutation(internal.devTools.clearE2eData, { emails: [email] });
+    await t.mutation(internal.devTools.clearDemoData, {});
+
+    expect(await counts(t)).toEqual(before);
+    expect(
+      await t.run((ctx) => ctx.db.get("users", borrowerId)),
+    ).not.toBeNull();
+  });
+
+  it("refuses anything but Clerk test-mode addresses", async () => {
+    const t = newTest();
+    process.env.CONVEX_CLOUD_URL = "http://127.0.0.1:3210";
+    await insertUser(t, "user_real", { email: "real.person@example.com" });
+    for (const emails of [
+      ["real.person@example.com"],
+      [email, "real.person@example.com"],
+    ]) {
+      await expect(
+        t.mutation(internal.devTools.clearE2eData, { emails }),
+      ).rejects.toThrow(/clerk_test/);
+    }
+    expect((await counts(t)).users).toBe(1);
+  });
+});
+
+async function counts(t: ReturnType<typeof newTest>) {
+  return await t.run(async (ctx) => ({
+    users: (await ctx.db.query("users").take(100)).length,
+    tools: (await ctx.db.query("tools").take(100)).length,
+    requests: (await ctx.db.query("borrowRequests").take(100)).length,
+    loans: (await ctx.db.query("loans").take(100)).length,
+    events: (await ctx.db.query("automationEvents").take(100)).length,
+    notifications: (await ctx.db.query("mockNotifications").take(100)).length,
+    audits: (await ctx.db.query("auditLogs").take(100)).length,
+  }));
+}
