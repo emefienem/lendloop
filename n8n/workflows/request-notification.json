@@ -1,0 +1,234 @@
+{
+  "id": "LendLoopReqNotif",
+  "name": "lendloop-request-notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request-notification",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "name": "Receive event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [0, 0],
+      "webhookId": "0b6f3c1e-6a0e-4a71-9e57-2f0a6a3d8c11"
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1. Verify the Convex -> n8n HMAC signature over the exact raw bytes\n//    (binary field \"data\"; $json.body is re-serialised and never used).\n// 2. Validate the payload shape. Mirrors convex/lib/hmac.ts.\n// Outputs { verified, statusCode, reason, event }.\nconst crypto = require('crypto');\nconst MAX_CLOCK_SKEW_SECONDS = 300;\nconst EVENT_TYPES = ['request.created', 'request.approved', 'request.declined', 'request.cancelled'];\n\nconst item = $input.first();\nconst headers = item.json.headers ?? {};\nconst timestamp = headers['x-lendloop-timestamp'];\nconst signatureHeader = headers['x-lendloop-signature'];\nconst secret = $env.N8N_OUTBOUND_SECRET;\n\nconst reject = (statusCode, reason) => [{ json: { verified: false, statusCode, reason } }];\n\nif (typeof secret !== 'string' || secret.length < 32) return reject(500, 'server_misconfigured');\nif (!timestamp || !signatureHeader) return reject(401, 'missing_headers');\nif (!/^\\d{1,12}$/.test(timestamp)) return reject(401, 'malformed_timestamp');\nconst nowSeconds = Math.floor(Date.now() / 1000);\nif (Math.abs(nowSeconds - Number(timestamp)) > MAX_CLOCK_SKEW_SECONDS) return reject(401, 'stale_timestamp');\nconst match = /^v1=([0-9a-f]{64})$/.exec(signatureHeader);\nif (!match) return reject(401, 'malformed_signature');\nif (!item.binary || !item.binary.data) return reject(401, 'missing_body');\n\nconst rawBody = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst expected = crypto\n  .createHmac('sha256', secret)\n  .update(Buffer.concat([Buffer.from(`${timestamp}.`, 'utf8'), rawBody]))\n  .digest();\nconst given = Buffer.from(match[1], 'hex');\nif (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {\n  return reject(401, 'bad_signature');\n}\n\nlet event;\ntry {\n  event = JSON.parse(rawBody.toString('utf8'));\n} catch (error) {\n  return reject(400, 'invalid_json');\n}\nconst validShape =\n  event && typeof event === 'object' &&\n  typeof event.key === 'string' && event.key.length <= 200 &&\n  EVENT_TYPES.includes(event.type) && event.key.endsWith(`:${event.type}`);\nif (!validShape) return reject(400, 'invalid_payload');\n\nreturn [{ json: { verified: true, statusCode: 200, reason: null, event: { key: event.key, type: event.type } } }];\n"
+      },
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.verified ? { received: true } : { error: $json.statusCode === 400 ? 'invalid_payload' : 'unauthorized' } }}",
+        "options": {
+          "responseCode": "={{ $json.statusCode }}"
+        }
+      },
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Signs the n8n -> Convex request: HMAC-SHA256 over `${timestamp}.${body}`\n// with N8N_INBOUND_SECRET. The exact string signed is sent unchanged as the\n// raw HTTP body by the next node.\nconst crypto = require('crypto');\nconst secret = $env.N8N_INBOUND_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('N8N_INBOUND_SECRET is not configured');\n}\n\nconst verification = $input.first().json;\n// Unverified or invalid requests were already answered; stop here.\nif (!verification.verified) return [];\nconst payload = {\n  key: verification.event.key,\n  type: verification.event.type,\n  executionId: String($execution.id),\n};\nconst rawBody = JSON.stringify(payload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');\nreturn [{ json: { rawBody, timestamp, signature, key: payload.key, type: payload.type } }];\n"
+      },
+      "name": "Prepare claim",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/automation/claim",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Claim event",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock delivery channel. Runs only for a successful claim: duplicate\n// deliveries and replays get `claimed: false` from Convex and stop here, so\n// no notification is sent twice. A real channel (email, Slack) would send\n// here and report \"failed\" with a retryable flag on error.\nconst claim = $input.first().json;\nconst request = $('Prepare claim').first().json;\nif (claim.claimed !== true) {\n  return [];\n}\nconst notification = claim.notification;\n// The \"send\": recorded by Convex in mockNotifications when the result is\n// reported. Only non-identifying details are kept in this execution's data.\nreturn [{\n  json: {\n    key: request.key,\n    type: request.type,\n    claimToken: claim.claimToken,\n    outcome: 'sent',\n    channel: notification.channel,\n    subjectLength: notification.subject.length,\n  },\n}];\n"
+      },
+      "name": "Deliver notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Signs the n8n -> Convex request: HMAC-SHA256 over `${timestamp}.${body}`\n// with N8N_INBOUND_SECRET. The exact string signed is sent unchanged as the\n// raw HTTP body by the next node.\nconst crypto = require('crypto');\nconst secret = $env.N8N_INBOUND_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('N8N_INBOUND_SECRET is not configured');\n}\n\nconst delivery = $input.first().json;\nconst payload = {\n  key: delivery.key,\n  type: delivery.type,\n  claimToken: delivery.claimToken,\n  executionId: String($execution.id),\n  outcome: delivery.outcome,\n};\nconst rawBody = JSON.stringify(payload);\nconst timestamp = String(Math.floor(Date.now() / 1000));\nconst signature = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');\nreturn [{ json: { rawBody, timestamp, signature, key: payload.key, type: payload.type } }];\n"
+      },
+      "name": "Prepare result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/automation/result",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Report result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Receive event": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Prepare claim",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare claim": {
+      "main": [
+        [
+          {
+            "node": "Claim event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim event": {
+      "main": [
+        [
+          {
+            "node": "Deliver notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Prepare result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare result": {
+      "main": [
+        [
+          {
+            "node": "Report result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "errorWorkflow": "LendLoopErrors"
+  },
+  "active": false,
+  "pinData": {}
+}
