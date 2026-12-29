@@ -12,7 +12,10 @@ import type * as lib_audit from "../lib/audit.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_errors from "../lib/errors.js";
 import type * as lib_permissions from "../lib/permissions.js";
+import type * as lib_toolActivity from "../lib/toolActivity.js";
+import type * as lib_toolRules from "../lib/toolRules.js";
 import type * as lib_validators from "../lib/validators.js";
+import type * as tools from "../tools.js";
 import type * as users from "../users.js";
 
 import type {
@@ -26,7 +29,10 @@ declare const fullApi: ApiFromModules<{
   "lib/auth": typeof lib_auth;
   "lib/errors": typeof lib_errors;
   "lib/permissions": typeof lib_permissions;
+  "lib/toolActivity": typeof lib_toolActivity;
+  "lib/toolRules": typeof lib_toolRules;
   "lib/validators": typeof lib_validators;
+  tools: typeof tools;
   users: typeof users;
 }>;
 
