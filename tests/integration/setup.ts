@@ -129,3 +129,41 @@ export async function expectAppError(
   expect(error).toBeInstanceOf(ConvexError);
   expect((error as ConvexError<{ code: string }>).data.code).toBe(code);
 }
+
+export async function insertPendingRequest(
+  t: TestConvex,
+  toolId: Id<"tools">,
+  ownerId: Id<"users">,
+  borrowerId: Id<"users">,
+): Promise<Id<"borrowRequests">> {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("borrowRequests", {
+      toolId,
+      ownerId,
+      borrowerId,
+      startDate: "2027-02-01",
+      endDate: "2027-02-03",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+/** Audit actions recorded for one target, oldest first. */
+export async function auditActions(
+  t: TestConvex,
+  targetType: Doc<"auditLogs">["targetType"],
+  targetId: string,
+): Promise<string[]> {
+  const rows = await t.run((ctx) =>
+    ctx.db
+      .query("auditLogs")
+      .withIndex("by_target", (q) =>
+        q.eq("targetType", targetType).eq("targetId", targetId),
+      )
+      .take(100),
+  );
+  return rows.map((row) => row.action);
+}
