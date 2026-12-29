@@ -1,0 +1,131 @@
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { ConvexError } from "convex/values";
+import { expect } from "vitest";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { AppErrorCode } from "../../convex/lib/errors";
+import schema from "../../convex/schema";
+
+// All Convex modules, including _generated, minus type declarations. (The
+// docs' `!(*.*.*)` extglob matches nothing under Vite 8's glob engine.)
+export const modules = import.meta.glob([
+  "../../convex/**/*.{ts,js}",
+  "!../../convex/**/*.d.ts",
+]);
+
+export function newTest() {
+  return convexTest(schema, modules);
+}
+
+export type TestConvex = ReturnType<typeof newTest>;
+
+const ISSUER = "https://test.clerk.accounts.dev";
+
+/** A Clerk-like identity; tokenIdentifier follows Convex's issuer|subject. */
+export function identityFor(
+  subject: string,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    issuer: ISSUER,
+    subject,
+    tokenIdentifier: `${ISSUER}|${subject}`,
+    ...extra,
+  };
+}
+
+/** Inserts a user row directly, bypassing ensure (for fixtures). */
+export async function insertUser(
+  t: TestConvex,
+  subject: string,
+  overrides: Partial<Doc<"users">> = {},
+): Promise<Id<"users">> {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("users", {
+      tokenIdentifier: `${ISSUER}|${subject}`,
+      clerkUserId: subject,
+      name: subject,
+      emailVerified: true,
+      role: "user",
+      isTrusted: false,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    });
+  });
+}
+
+export async function insertTool(
+  t: TestConvex,
+  ownerId: Id<"users">,
+  overrides: Partial<Doc<"tools">> = {},
+): Promise<Id<"tools">> {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    return await ctx.db.insert("tools", {
+      ownerId,
+      name: "Cordless drill",
+      category: "power_tools",
+      condition: "good",
+      description: "18V drill with two batteries.",
+      isLendingEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    });
+  });
+}
+
+export async function insertLoan(
+  t: TestConvex,
+  toolId: Id<"tools">,
+  lenderId: Id<"users">,
+  borrowerId: Id<"users">,
+): Promise<Id<"loans">> {
+  return await t.run(async (ctx) => {
+    const now = Date.now();
+    const requestId = await ctx.db.insert("borrowRequests", {
+      toolId,
+      ownerId: lenderId,
+      borrowerId,
+      startDate: "2027-01-10",
+      endDate: "2027-01-12",
+      status: "approved",
+      createdAt: now,
+      updatedAt: now,
+    });
+    return await ctx.db.insert("loans", {
+      toolId,
+      lenderId,
+      borrowerId,
+      requestId,
+      toolSnapshot: {
+        name: "Cordless drill",
+        category: "power_tools",
+        condition: "good",
+        description: "18V drill with two batteries.",
+      },
+      startDate: "2027-01-10",
+      dueDate: "2027-01-12",
+      status: "active",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+}
+
+/** Asserts that a call fails with a specific application error code. */
+export async function expectAppError(
+  promise: Promise<unknown>,
+  code: AppErrorCode,
+): Promise<void> {
+  const error = await promise.then(
+    () => {
+      throw new Error(`Expected ${code}, but the call succeeded`);
+    },
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(ConvexError);
+  expect((error as ConvexError<{ code: string }>).data.code).toBe(code);
+}
