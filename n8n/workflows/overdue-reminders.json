@@ -1,0 +1,300 @@
+{
+  "id": "LendLoopReminder",
+  "name": "lendloop-overdue-reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 7
+            }
+          ]
+        }
+      },
+      "name": "Every day at 09:07",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {},
+      "name": "Run now (manual recovery)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.N8N_INBOUND_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('N8N_INBOUND_SECRET is not configured');\n}\n// HMAC-SHA256 over `${timestamp}.${body}`; the exact string signed is sent\n// unchanged as the raw HTTP body by the next node (mirrors convex/lib/hmac.ts).\nconst sign = (payload) => {\n  const rawBody = JSON.stringify(payload);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');\n  return { rawBody, timestamp, signature };\n};\n\nreturn [{ json: sign({ executionId: String($execution.id) }) }];\n"
+      },
+      "name": "Prepare listing request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/automation/overdue",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Fetch due reminders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [440, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validates Convex's answer and emits one item per reminder. Anything\n// unexpected fails the execution (visible to the error workflow) rather than\n// being guessed at. No reminders means no items: the run ends here.\nconst response = $input.first().json;\nconst keyPattern = /^loan:[A-Za-z0-9;_]{1,64}:overdue:\\d{4}-\\d{2}-\\d{2}$/;\nif (!response || typeof response.reminderDate !== 'string' || !Array.isArray(response.reminders)) {\n  throw new Error('Unexpected response from /automation/overdue');\n}\nfor (const reminder of response.reminders) {\n  if (!reminder || reminder.type !== 'loan.overdue_reminder' || !keyPattern.test(reminder.key)) {\n    throw new Error('Invalid reminder entry from /automation/overdue');\n  }\n}\nreturn response.reminders.map((reminder) => ({ json: { key: reminder.key, type: reminder.type } }));\n"
+      },
+      "name": "Split reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.N8N_INBOUND_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('N8N_INBOUND_SECRET is not configured');\n}\n// HMAC-SHA256 over `${timestamp}.${body}`; the exact string signed is sent\n// unchanged as the raw HTTP body by the next node (mirrors convex/lib/hmac.ts).\nconst sign = (payload) => {\n  const rawBody = JSON.stringify(payload);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');\n  return { rawBody, timestamp, signature };\n};\n\nreturn $input.all().map((item) => ({\n  json: {\n    key: item.json.key,\n    type: item.json.type,\n    ...sign({ key: item.json.key, type: item.json.type, executionId: String($execution.id) }),\n  },\n}));\n"
+      },
+      "name": "Prepare claims",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/automation/claim",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Claim reminders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mock delivery channel. Only successful claims continue: a reminder that\n// was already sent today (rerun, retry, concurrent run) or whose loan has\n// been returned gets `claimed: false` from Convex and is dropped here.\nconst claims = $input.all();\nconst requests = $('Prepare claims').all();\nconst out = [];\nclaims.forEach((item, index) => {\n  if (item.json.claimed !== true) return;\n  const request = requests[index].json;\n  out.push({\n    json: {\n      key: request.key,\n      type: request.type,\n      claimToken: item.json.claimToken,\n      outcome: 'sent',\n      channel: item.json.notification.channel,\n    },\n  });\n});\nreturn out;\n"
+      },
+      "name": "Deliver reminders (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst secret = $env.N8N_INBOUND_SECRET;\nif (typeof secret !== 'string' || secret.length < 32) {\n  throw new Error('N8N_INBOUND_SECRET is not configured');\n}\n// HMAC-SHA256 over `${timestamp}.${body}`; the exact string signed is sent\n// unchanged as the raw HTTP body by the next node (mirrors convex/lib/hmac.ts).\nconst sign = (payload) => {\n  const rawBody = JSON.stringify(payload);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`, 'utf8').digest('hex');\n  return { rawBody, timestamp, signature };\n};\n\nreturn $input.all().map((item) => ({\n  json: sign({\n    key: item.json.key,\n    type: item.json.type,\n    claimToken: item.json.claimToken,\n    executionId: String($execution.id),\n    outcome: item.json.outcome,\n  }),\n}));\n"
+      },
+      "name": "Prepare results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/automation/result",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.rawBody }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Report results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 0],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "Every day at 09:07": {
+      "main": [
+        [
+          {
+            "node": "Prepare listing request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare listing request": {
+      "main": [
+        [
+          {
+            "node": "Fetch due reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch due reminders": {
+      "main": [
+        [
+          {
+            "node": "Split reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split reminders": {
+      "main": [
+        [
+          {
+            "node": "Prepare claims",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare claims": {
+      "main": [
+        [
+          {
+            "node": "Claim reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim reminders": {
+      "main": [
+        [
+          {
+            "node": "Deliver reminders (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver reminders (mock)": {
+      "main": [
+        [
+          {
+            "node": "Prepare results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare results": {
+      "main": [
+        [
+          {
+            "node": "Report results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (manual recovery)": {
+      "main": [
+        [
+          {
+            "node": "Prepare listing request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "timezone": "Africa/Lagos"
+  },
+  "active": false,
+  "pinData": {}
+}
