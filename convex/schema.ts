@@ -29,7 +29,9 @@ export default defineSchema({
     isTrusted: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  }).index("by_token", ["tokenIdentifier"]),
+  })
+    .index("by_token", ["tokenIdentifier"])
+    .index("by_clerk_user", ["clerkUserId"]),
 
   tools: defineTable({
     ownerId: v.id("users"),
