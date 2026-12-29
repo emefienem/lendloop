@@ -31,7 +31,8 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_token", ["tokenIdentifier"])
-    .index("by_clerk_user", ["clerkUserId"]),
+    .index("by_clerk_user", ["clerkUserId"])
+    .index("by_created", ["createdAt"]),
 
   tools: defineTable({
     ownerId: v.id("users"),
@@ -52,7 +53,10 @@ export default defineSchema({
   })
     .index("by_owner", ["ownerId", "archivedAt"])
     .index("by_listed_category", ["archivedAt", "isLendingEnabled", "category"])
-    .index("by_listed", ["archivedAt", "isLendingEnabled", "createdAt"]),
+    .index("by_listed", ["archivedAt", "isLendingEnabled", "createdAt"])
+    .index("by_created", ["createdAt"])
+    // Admin listing search, by name only.
+    .searchIndex("search_name", { searchField: "name" }),
 
   borrowRequests: defineTable({
     toolId: v.id("tools"),
