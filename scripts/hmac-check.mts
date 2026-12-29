@@ -36,8 +36,19 @@ function loadSecrets(): { outbound: string; inbound: string } {
   return { outbound, inbound };
 }
 
-// Unusual formatting on purpose: proves the raw bytes are what is verified.
-const BODY = '{"type":"health.check",  "b":2,"a":"caf\\u00e9"}';
+// A well-formed event for a key that does not exist: n8n verifies it, claims
+// it, and Convex answers "not_found", so nothing is sent or changed. Unusual
+// formatting on purpose: proves the raw bytes are what is verified.
+const BODY =
+  '{"type":"request.created",  "key":"request:hmaccheck000000:request.created"}';
+// One character different from BODY. Guarded so a future edit to BODY can't
+// silently turn this case into an unmodified (and therefore valid) body.
+const TAMPERED_BODY = BODY.replace("hmaccheck", "hmacchecj");
+if (TAMPERED_BODY === BODY || TAMPERED_BODY.length !== BODY.length) {
+  throw new Error(
+    "TAMPERED_BODY must differ from BODY by exactly one character",
+  );
+}
 const SKEW_MS = (MAX_CLOCK_SKEW_SECONDS + 30) * 1000;
 
 type Case = {
@@ -47,7 +58,11 @@ type Case = {
   expect: number;
 };
 
-function cases(secret: string, wrongSecret: string): Case[] {
+function cases(
+  label: "n8n" | "convex",
+  secret: string,
+  wrongSecret: string,
+): Case[] {
   return [
     {
       name: "valid signature",
@@ -95,9 +110,16 @@ function cases(secret: string, wrongSecret: string): Case[] {
     },
     {
       name: "body changed by one byte",
-      body: BODY.replace('"b":2', '"b":3'),
+      body: TAMPERED_BODY,
       headers: () => signedHeaders(secret, BODY),
       expect: 401,
+    },
+    {
+      name: "signed but invalid payload",
+      body: '{"type":"nope"}',
+      headers: () => signedHeaders(secret, '{"type":"nope"}'),
+      // n8n validates the event shape; the health check accepts any JSON.
+      expect: label === "n8n" ? 400 : 200,
     },
     {
       name: "body re-serialised (same JSON value)",
@@ -110,13 +132,14 @@ function cases(secret: string, wrongSecret: string): Case[] {
 
 async function run(
   label: string,
+  target: "n8n" | "convex",
   url: string,
   secret: string,
   wrongSecret: string,
 ): Promise<boolean> {
   console.log(`\n${label}\n  ${url}`);
   let allPassed = true;
-  for (const c of cases(secret, wrongSecret)) {
+  for (const c of cases(target, secret, wrongSecret)) {
     let status: number | string;
     try {
       const response = await fetch(url, {
@@ -162,12 +185,14 @@ await waitForWebhook(N8N_URL);
 const results = [
   await run(
     "Convex -> n8n (request-notification webhook)",
+    "n8n",
     N8N_URL,
     outbound,
     inbound,
   ),
   await run(
     "n8n -> Convex (/automation/health)",
+    "convex",
     CONVEX_URL,
     inbound,
     outbound,
