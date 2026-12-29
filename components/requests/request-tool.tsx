@@ -154,11 +154,13 @@ function RequestForm({
     const dates = validateRequestDates(startDate, endDate, today);
     if (!dates.ok) {
       setErrors({ [dates.field]: dates.message });
+      document.getElementById(dates.field)?.focus();
       return;
     }
     const note = normalizeRequestMessage(message);
     if (!note.ok) {
       setErrors({ message: note.message });
+      document.getElementById("message")?.focus();
       return;
     }
     setErrors({});
@@ -251,13 +253,17 @@ function RequestForm({
           maxLength={REQUEST_LIMITS.messageMax}
           rows={4}
           aria-invalid={errors.message ? true : undefined}
-          aria-describedby="message-count"
+          aria-describedby={
+            errors.message ? "message-error message-count" : "message-count"
+          }
         />
         <p id="message-count" className="text-xs text-muted-foreground">
           {message.length} / {REQUEST_LIMITS.messageMax} characters
         </p>
         {errors.message && (
-          <p className="text-sm text-destructive">{errors.message}</p>
+          <p id="message-error" className="text-sm text-destructive">
+            {errors.message}
+          </p>
         )}
       </div>
       <div className="flex gap-3">

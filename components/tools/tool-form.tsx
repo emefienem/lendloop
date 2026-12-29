@@ -35,6 +35,7 @@ type Draft = {
 };
 
 type FieldErrors = Partial<Record<keyof ToolInput, string>>;
+const FIELD_ORDER = ["name", "category", "condition", "description"] as const;
 
 const EMPTY: Draft = { name: "", category: "", condition: "", description: "" };
 const IDLE: ToolActivity = {
@@ -74,24 +75,30 @@ export function ToolForm({
     event.preventDefault();
     setFormError(null);
 
-    const nextErrors: FieldErrors = {};
-    if (!isToolCategory(draft.category))
-      nextErrors.category = "Choose a category.";
-    if (!isToolCondition(draft.condition))
-      nextErrors.condition = "Choose a condition.";
-    if (!isToolCategory(draft.category) || !isToolCondition(draft.condition)) {
-      setErrors(nextErrors);
-      return;
-    }
-    const result = validateToolInput({
+    // Check everything, then focus the first problem in page order. The
+    // text check doesn't depend on category or condition, so stand-ins are
+    // used for it while those are still unset.
+    const text = validateToolInput({
       ...draft,
-      category: draft.category,
-      condition: draft.condition,
+      category: isToolCategory(draft.category) ? draft.category : "other",
+      condition: isToolCondition(draft.condition) ? draft.condition : "good",
     });
-    if (!result.ok) {
-      setErrors({ [result.field]: result.message });
+    const nextErrors: FieldErrors = {
+      ...(!text.ok && { [text.field]: text.message }),
+      ...(!isToolCategory(draft.category) && {
+        category: "Choose a category.",
+      }),
+      ...(!isToolCondition(draft.condition) && {
+        condition: "Choose a condition.",
+      }),
+    };
+    const first = FIELD_ORDER.find((field) => nextErrors[field]);
+    if (!text.ok || first !== undefined) {
+      setErrors(nextErrors);
+      if (first !== undefined) focusField(first);
       return;
     }
+    const result = text;
 
     setSubmitting(true);
     try {
@@ -245,6 +252,11 @@ export function ToolForm({
       </div>
     </form>
   );
+}
+
+/** Moves keyboard and screen-reader focus to the field that needs fixing. */
+function focusField(id: string) {
+  document.getElementById(id)?.focus();
 }
 
 function FieldError({ id, text }: { id: string; text?: string }) {
