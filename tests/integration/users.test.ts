@@ -1,7 +1,14 @@
 import { makeFunctionReference } from "convex/server";
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../../convex/_generated/api";
-import { expectAppError, identityFor, newTest } from "./setup";
+import * as usersModule from "../../convex/users";
+import {
+  expectAppError,
+  identityFor,
+  internalFunctions,
+  newTest,
+  publicFunctions,
+} from "./setup";
 
 const alice = identityFor("user_alice", {
   name: "Alice Adeyemi",
@@ -173,7 +180,8 @@ describe("users.setRole (internal, CLI only)", () => {
   });
 
   it("is not part of the public API", () => {
-    expect(Object.keys(api.users)).not.toContain("setRole");
+    expect(internalFunctions(usersModule)).toEqual(["setRole"]);
+    expect(publicFunctions(usersModule)).toEqual(["ensure", "me"]);
   });
 
   it("fails for an unknown Clerk user", async () => {

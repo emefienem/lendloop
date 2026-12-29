@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import * as loansModule from "../../convex/loans";
 import {
   auditActions,
   dayFromToday,
@@ -9,7 +10,9 @@ import {
   insertLoan,
   insertTool,
   insertUser,
+  internalFunctions,
   newTest,
+  publicFunctions,
   type TestConvex,
 } from "./setup";
 
@@ -502,7 +505,8 @@ describe("loans.projectOverdue (internal)", () => {
     expect(statuses).toEqual(["overdue", "active", "returned"]);
   });
 
-  it("is not public", () => {
-    expect(Object.keys(api.loans)).not.toContain("projectOverdue");
+  it("is internal, not public", () => {
+    expect(internalFunctions(loansModule)).toEqual(["projectOverdue"]);
+    expect(publicFunctions(loansModule)).not.toContain("projectOverdue");
   });
 });

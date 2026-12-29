@@ -176,3 +176,30 @@ export async function auditActions(
 export function dayFromToday(offset: number): string {
   return addDays(calendarDateIn(DEFAULT_TIME_ZONE, Date.now()), offset);
 }
+
+/**
+ * Names of a Convex module's public functions, read from the registered
+ * functions themselves. (`api.<module>` is a Proxy, so Object.keys on it is
+ * always empty and cannot be used for this.)
+ */
+export function publicFunctions(module: Record<string, unknown>): string[] {
+  return Object.entries(module)
+    .filter(
+      ([, value]) =>
+        typeof value === "function" &&
+        (value as { isPublic?: boolean }).isPublic === true,
+    )
+    .map(([name]) => name)
+    .sort();
+}
+
+export function internalFunctions(module: Record<string, unknown>): string[] {
+  return Object.entries(module)
+    .filter(
+      ([, value]) =>
+        typeof value === "function" &&
+        (value as { isInternal?: boolean }).isInternal === true,
+    )
+    .map(([name]) => name)
+    .sort();
+}
