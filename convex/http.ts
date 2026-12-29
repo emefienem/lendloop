@@ -1,9 +1,13 @@
 import { httpRouter } from "convex/server";
+import { internal } from "./_generated/api";
 import { env, httpAction } from "./_generated/server";
+import { parseClaimBody, parseResultBody } from "./lib/automationPayloads";
 import { jsonResponse, readSignedJson } from "./lib/signedRequest";
 
 // HTTP endpoints for n8n. Every route authenticates the caller with the
-// n8n -> Convex HMAC secret before doing anything else.
+// n8n -> Convex HMAC secret, then validates the payload shape, before doing
+// anything else. Idempotency is enforced by the ledger mutations they call,
+// so replays inside the signature window change nothing.
 
 const http = httpRouter();
 
@@ -22,6 +26,44 @@ http.route({
     );
     if (!signed.ok) return signed.response;
     return jsonResponse({ ok: true, serverTime: Date.now() });
+  }),
+});
+
+/** n8n claims an event before sending its notification. */
+http.route({
+  path: "/automation/claim",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const signed = await readSignedJson(
+      request,
+      env.N8N_INBOUND_SECRET,
+      "/automation/claim",
+    );
+    if (!signed.ok) return signed.response;
+    const args = parseClaimBody(signed.body);
+    if (args === null) return jsonResponse({ error: "invalid_payload" }, 400);
+    return jsonResponse(
+      await ctx.runMutation(internal.automation.claimEvent, args),
+    );
+  }),
+});
+
+/** n8n reports the outcome of a claimed event. */
+http.route({
+  path: "/automation/result",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const signed = await readSignedJson(
+      request,
+      env.N8N_INBOUND_SECRET,
+      "/automation/result",
+    );
+    if (!signed.ok) return signed.response;
+    const args = parseResultBody(signed.body);
+    if (args === null) return jsonResponse({ error: "invalid_payload" }, 400);
+    return jsonResponse(
+      await ctx.runMutation(internal.automation.recordResult, args),
+    );
   }),
 });
 

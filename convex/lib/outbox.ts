@@ -1,5 +1,6 @@
+import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import { env, type MutationCtx } from "../_generated/server";
 import { requestEventKey, type RequestEventType } from "./eventKeys";
 
 /**
@@ -9,7 +10,7 @@ import { requestEventKey, type RequestEventType } from "./eventKeys";
  * done later by the dispatcher (docs/ARCHITECTURE.md, section 6).
  */
 export async function enqueueRequestEvent(
-  ctx: Pick<MutationCtx, "db">,
+  ctx: Pick<MutationCtx, "db" | "scheduler">,
   requestId: Id<"borrowRequests">,
   type: RequestEventType,
 ): Promise<Id<"automationEvents">> {
@@ -21,7 +22,7 @@ export async function enqueueRequestEvent(
   if (existing !== null) return existing._id;
 
   const now = Date.now();
-  return await ctx.db.insert("automationEvents", {
+  const eventId = await ctx.db.insert("automationEvents", {
     key,
     type,
     requestId,
@@ -31,6 +32,13 @@ export async function enqueueRequestEvent(
     updatedAt: now,
     nextAttemptAt: now,
   });
+  // Deliver straight away rather than waiting for the minute cron. Runs
+  // only if this transaction commits. Skipped when no webhook is configured
+  // (as in unit tests); deployments must set it (convex.config.ts).
+  if (env.N8N_REQUEST_WEBHOOK_URL) {
+    await ctx.scheduler.runAfter(0, internal.automation.dispatch, {});
+  }
+  return eventId;
 }
 
 const UNDELIVERED = ["pending", "dispatching", "claimed"] as const;

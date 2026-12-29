@@ -1,0 +1,77 @@
+import type { AutomationEventType } from "./validators";
+
+// Shape checks for n8n callback bodies, applied after the signature has been
+// verified. Anything unexpected is rejected with 400 rather than guessed at.
+
+const EVENT_TYPES: readonly AutomationEventType[] = [
+  "request.created",
+  "request.approved",
+  "request.declined",
+  "request.cancelled",
+  "loan.overdue_reminder",
+];
+// Document IDs are lowercase base32 in Convex and "<n>;<table>" in
+// convex-test. Keys are only ever matched exactly against stored events, so
+// this is a shape check, not a trust decision.
+const ID = "[A-Za-z0-9;_]{1,64}";
+const KEY_PATTERN = new RegExp(
+  `^(request:${ID}:request\\.(created|approved|declined|cancelled)|loan:${ID}:overdue:\\d{4}-\\d{2}-\\d{2})$`,
+);
+const EXECUTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const TOKEN_PATTERN = /^[0-9a-f-]{36}$/;
+const ERROR_CODE_PATTERN = /^[a-z0-9_]{1,64}$/;
+
+type Body = Record<string, unknown>;
+
+function isObject(value: unknown): value is Body {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function eventFields(body: Body) {
+  const { key, type, executionId } = body;
+  if (typeof key !== "string" || !KEY_PATTERN.test(key)) return null;
+  if (
+    typeof type !== "string" ||
+    !EVENT_TYPES.includes(type as AutomationEventType)
+  )
+    return null;
+  if (
+    !key.endsWith(type) &&
+    !(type === "loan.overdue_reminder" && key.startsWith("loan:"))
+  )
+    return null;
+  if (
+    typeof executionId !== "string" ||
+    !EXECUTION_ID_PATTERN.test(executionId)
+  )
+    return null;
+  return { key, type: type as AutomationEventType, executionId };
+}
+
+export function parseClaimBody(body: unknown) {
+  return isObject(body) ? eventFields(body) : null;
+}
+
+export function parseResultBody(body: unknown) {
+  if (!isObject(body)) return null;
+  const fields = eventFields(body);
+  if (fields === null) return null;
+  const { claimToken, outcome, errorCode, retryable } = body;
+  if (typeof claimToken !== "string" || !TOKEN_PATTERN.test(claimToken))
+    return null;
+  if (outcome !== "sent" && outcome !== "failed") return null;
+  if (
+    errorCode !== undefined &&
+    (typeof errorCode !== "string" || !ERROR_CODE_PATTERN.test(errorCode))
+  ) {
+    return null;
+  }
+  if (retryable !== undefined && typeof retryable !== "boolean") return null;
+  return {
+    ...fields,
+    claimToken,
+    outcome: outcome as "sent" | "failed",
+    ...(errorCode !== undefined && { errorCode: errorCode as string }),
+    ...(retryable !== undefined && { retryable: retryable as boolean }),
+  };
+}
