@@ -20,7 +20,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={cn("font-sans", geist.variable)}>
       <body className="min-h-dvh antialiased">
-        <ClerkProvider>
+        {/* `dynamic` renders per request so Clerk's script tags get the
+            CSP nonce set in proxy.ts. */}
+        <ClerkProvider dynamic>
           <ConvexClientProvider>{children}</ConvexClientProvider>
           <Toaster position="top-center" />
         </ClerkProvider>

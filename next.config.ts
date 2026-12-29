@@ -1,8 +1,7 @@
 import type { NextConfig } from "next";
 
-// Baseline headers for every route. A Content-Security-Policy is added once
-// the Clerk and Convex origins are wired up (Phase 13), because it has to
-// allow exactly those hosts.
+// Baseline headers for every route. The Content-Security-Policy needs a
+// fresh nonce per request, so proxy.ts sets it (see lib/csp.ts).
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
