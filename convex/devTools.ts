@@ -3,12 +3,15 @@ import type { Id } from "./_generated/dataModel";
 import { env, internalMutation, type MutationCtx } from "./_generated/server";
 import { today } from "./lib/config";
 import { addDays } from "./lib/dates";
+import { requestEventKey } from "./lib/eventKeys";
+import { MAX_ATTEMPTS } from "./lib/retryPolicy";
 
 // Development-only demo data, for exercising overdue reminders end to end
 // without back-dating real accounts. Internal functions (CLI only), and they
 // refuse to run anywhere but a local deployment:
 //
 //   npx convex run devTools:seedOverdueLoan '{"daysOverdue":3}'
+//   npx convex run devTools:seedFailedEvent
 //   npx convex run devTools:clearDemoData
 //
 // Everything created is labelled as demo data: the users have
@@ -66,53 +69,88 @@ export const seedOverdueLoan = internalMutation({
     if (!Number.isInteger(daysOverdue) || daysOverdue < 1 || daysOverdue > 60) {
       throw new Error("daysOverdue must be a whole number from 1 to 60");
     }
-    const lenderId = await demoUser(ctx, "lender");
-    const borrowerId = await demoUser(ctx, "borrower");
-    const now = Date.now();
-    const dueDate = addDays(today(), -daysOverdue);
-    const startDate = addDays(dueDate, -2);
+    return (await insertOverdueLoan(ctx, daysOverdue)).loanId;
+  },
+});
 
-    const toolId = await ctx.db.insert("tools", {
-      ownerId: lenderId,
+/**
+ * Creates a demo overdue loan whose "request approved" notification has
+ * used up all its automatic delivery attempts, as if n8n had been down for
+ * over an hour. For exercising the admin retry on /admin/automation.
+ */
+export const seedFailedEvent = internalMutation({
+  args: {},
+  returns: v.id("automationEvents"),
+  handler: async (ctx) => {
+    assertLocalDeployment();
+    const { requestId, loanId } = await insertOverdueLoan(ctx, 1);
+    const now = Date.now();
+    return await ctx.db.insert("automationEvents", {
+      key: requestEventKey(requestId, "request.approved"),
+      type: "request.approved",
+      requestId,
+      loanId,
+      status: "failed",
+      attempts: MAX_ATTEMPTS,
+      lastErrorCode: "n8n_unreachable",
+      createdAt: now,
+      updatedAt: now,
+      nextAttemptAt: now,
+    });
+  },
+});
+
+async function insertOverdueLoan(
+  ctx: Pick<MutationCtx, "db">,
+  daysOverdue: number,
+): Promise<{ requestId: Id<"borrowRequests">; loanId: Id<"loans"> }> {
+  const lenderId = await demoUser(ctx, "lender");
+  const borrowerId = await demoUser(ctx, "borrower");
+  const now = Date.now();
+  const dueDate = addDays(today(), -daysOverdue);
+  const startDate = addDays(dueDate, -2);
+
+  const toolId = await ctx.db.insert("tools", {
+    ownerId: lenderId,
+    name: DEMO_TOOL_NAME,
+    category: "other",
+    condition: "good",
+    description: "Demo data for testing overdue reminders locally.",
+    isLendingEnabled: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const requestId = await ctx.db.insert("borrowRequests", {
+    toolId,
+    ownerId: lenderId,
+    borrowerId,
+    startDate,
+    endDate: dueDate,
+    status: "approved",
+    createdAt: now,
+    updatedAt: now,
+    decidedAt: now,
+    decidedById: lenderId,
+  });
+  const loanId = await ctx.db.insert("loans", {
+    toolId,
+    lenderId,
+    borrowerId,
+    requestId,
+    toolSnapshot: {
       name: DEMO_TOOL_NAME,
       category: "other",
       condition: "good",
       description: "Demo data for testing overdue reminders locally.",
-      isLendingEnabled: false,
-      createdAt: now,
-      updatedAt: now,
-    });
-    const requestId = await ctx.db.insert("borrowRequests", {
-      toolId,
-      ownerId: lenderId,
-      borrowerId,
-      startDate,
-      endDate: dueDate,
-      status: "approved",
-      createdAt: now,
-      updatedAt: now,
-      decidedAt: now,
-      decidedById: lenderId,
-    });
-    return await ctx.db.insert("loans", {
-      toolId,
-      lenderId,
-      borrowerId,
-      requestId,
-      toolSnapshot: {
-        name: DEMO_TOOL_NAME,
-        category: "other",
-        condition: "good",
-        description: "Demo data for testing overdue reminders locally.",
-      },
-      startDate,
-      dueDate,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  },
-});
+    },
+    startDate,
+    dueDate,
+    status: "active",
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { requestId, loanId };
+}
 
 /** Deletes the demo users and everything that belongs to them. */
 export const clearDemoData = internalMutation({
@@ -134,11 +172,26 @@ export const clearDemoData = internalMutation({
         .withIndex("by_lender_created", (q) => q.eq("lenderId", user._id))
         .take(500);
       for (const loan of loans) {
-        const events = await ctx.db
-          .query("automationEvents")
-          .withIndex("by_loan", (q) => q.eq("loanId", loan._id))
-          .take(500);
+        const events = [
+          ...(await ctx.db
+            .query("automationEvents")
+            .withIndex("by_loan", (q) => q.eq("loanId", loan._id))
+            .take(500)),
+          ...(await ctx.db
+            .query("automationEvents")
+            .withIndex("by_request", (q) => q.eq("requestId", loan.requestId))
+            .take(500)),
+        ].filter((e, i, all) => all.findIndex((o) => o._id === e._id) === i);
         for (const event of events) {
+          const eventAudits = await ctx.db
+            .query("auditLogs")
+            .withIndex("by_target", (q) =>
+              q.eq("targetType", "automationEvent").eq("targetId", event._id),
+            )
+            .take(100);
+          for (const audit of eventAudits)
+            await ctx.db.delete("auditLogs", audit._id);
+          deleted += eventAudits.length;
           const sent = await ctx.db
             .query("mockNotifications")
             .withIndex("by_event_key", (q) => q.eq("eventKey", event.key))
