@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useCurrentUser } from "@/components/providers/current-user-provider";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -17,12 +18,20 @@ function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
+const ADMIN_ITEM = { href: "/admin", label: "Admin" } as const;
+
 export function AppNav() {
   const pathname = usePathname();
+  const state = useCurrentUser();
+  // Shown to admins only as a convenience; the backend enforces access.
+  const items =
+    state.status === "ready" && state.user.role === "admin"
+      ? [...NAV_ITEMS, ADMIN_ITEM]
+      : NAV_ITEMS;
   return (
     <nav aria-label="Main" className="-mx-1 overflow-x-auto">
       <ul className="flex min-w-max items-center gap-1 px-1">
-        {NAV_ITEMS.map(({ href, label }) => {
+        {items.map(({ href, label }) => {
           const active = isActive(pathname, href);
           return (
             <li key={href}>
