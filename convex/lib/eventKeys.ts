@@ -22,3 +22,13 @@ export function overdueReminderKey(
 ): string {
   return `loan:${loanId}:overdue:${reminderDate}`;
 }
+
+const REMINDER_KEY = /^loan:([^:]{1,64}):overdue:(\d{4}-\d{2}-\d{2})$/;
+
+/** The loan and reminder date encoded in an overdue reminder key. */
+export function parseOverdueReminderKey(
+  key: string,
+): { loanId: string; reminderDate: CalendarDate } | null {
+  const match = REMINDER_KEY.exec(key);
+  return match ? { loanId: match[1]!, reminderDate: match[2]! } : null;
+}

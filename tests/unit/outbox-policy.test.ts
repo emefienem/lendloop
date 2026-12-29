@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   composeNotification,
+  composeOverdueReminder,
   recipientRoleFor,
 } from "../../convex/lib/notifications";
 import {
@@ -89,5 +90,29 @@ describe("notification content", () => {
       expect(n.text).toContain("2027-03-10 to 2027-03-12");
       expect(n.text).not.toMatch(/@/);
     }
+  });
+});
+
+describe("overdue reminder content", () => {
+  it("addresses the borrower with the due date and how late it is", () => {
+    const n = composeOverdueReminder({
+      toolName: "Ladder",
+      dueDate: "2027-03-10",
+      daysOverdue: 3,
+      lenderName: "Olu",
+    });
+    expect(n.recipientRole).toBe("borrower");
+    expect(n.subject).toContain("Ladder");
+    expect(n.text).toContain(
+      "due back on 2027-03-10 and is now 3 days overdue",
+    );
+    expect(
+      composeOverdueReminder({
+        toolName: "Ladder",
+        dueDate: "2027-03-10",
+        daysOverdue: 1,
+        lenderName: "Olu",
+      }).text,
+    ).toContain("1 day overdue");
   });
 });

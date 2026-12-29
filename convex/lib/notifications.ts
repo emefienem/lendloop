@@ -70,3 +70,22 @@ export function composeNotification(
       };
   }
 }
+
+export type ReminderContext = {
+  toolName: string;
+  dueDate: CalendarDate;
+  daysOverdue: number;
+  lenderName: string;
+};
+
+/** Daily reminder to the borrower of an overdue loan. */
+export function composeOverdueReminder(
+  c: ReminderContext,
+): NotificationContent {
+  const days = c.daysOverdue === 1 ? "1 day" : `${c.daysOverdue} days`;
+  return {
+    recipientRole: "borrower",
+    subject: `Reminder: please return the ${c.toolName}`,
+    text: `The ${c.toolName} you borrowed from ${c.lenderName} was due back on ${c.dueDate} and is now ${days} overdue. Please return it as soon as you can, or contact the lender from the loan page in LendLoop.`,
+  };
+}

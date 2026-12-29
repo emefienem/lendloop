@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   overdueReminderKey,
+  parseOverdueReminderKey,
   requestEventKey,
 } from "../../convex/lib/eventKeys";
 
@@ -23,5 +24,25 @@ describe("event idempotency keys", () => {
       overdueReminderKey("l1", "2027-03-12"),
     ]);
     expect(keys.size).toBe(5);
+  });
+});
+
+describe("parseOverdueReminderKey", () => {
+  it("round-trips the loan and date", () => {
+    expect(
+      parseOverdueReminderKey(overdueReminderKey("l1", "2027-03-11")),
+    ).toEqual({
+      loanId: "l1",
+      reminderDate: "2027-03-11",
+    });
+  });
+
+  it.each([
+    "loan:l1:overdue:2027-3-11",
+    "loan::overdue:2027-03-11",
+    "request:r1:request.created",
+    "loan:a:b:overdue:2027-03-11",
+  ])("rejects %s", (key) => {
+    expect(parseOverdueReminderKey(key)).toBeNull();
   });
 });
