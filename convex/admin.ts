@@ -3,16 +3,22 @@ import {
   paginationResultValidator,
 } from "convex/server";
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { writeAudit } from "./lib/audit";
 import { requireAdmin } from "./lib/auth";
+import { today } from "./lib/config";
 import { appError } from "./lib/errors";
+import { parseOverdueReminderKey } from "./lib/eventKeys";
 import { enqueueRequestEvent } from "./lib/outbox";
+import { MAX_MANUAL_RETRIES } from "./lib/retryPolicy";
 import { getToolActivity } from "./lib/toolActivity";
 import { normalizeLine } from "./lib/toolRules";
 import {
   auditMetadata,
+  automationEventStatus,
+  automationEventType,
   calendarDate,
   loanStatus,
   toolCategory,
@@ -360,5 +366,238 @@ export const listAudit = query({
         })),
       ),
     };
+  },
+});
+
+// -------------------------------------------------------------- automation
+
+const adminEventValidator = v.object({
+  _id: v.id("automationEvents"),
+  key: v.string(),
+  type: automationEventType,
+  status: automationEventStatus,
+  attempts: v.number(),
+  manualRetries: v.number(),
+  lastErrorCode: v.union(v.string(), v.null()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+  nextAttemptAt: v.number(),
+});
+
+function toAdminEvent(event: Doc<"automationEvents">) {
+  return {
+    _id: event._id,
+    key: event.key,
+    type: event.type,
+    status: event.status,
+    attempts: event.attempts,
+    manualRetries: event.manualRetries ?? 0,
+    lastErrorCode: event.lastErrorCode ?? null,
+    createdAt: event.createdAt,
+    updatedAt: event.updatedAt,
+    nextAttemptAt: event.nextAttemptAt,
+  };
+}
+
+const SUMMARY_CAP = 1000;
+
+/** How many outbox events are in each live state (capped at 1000). */
+export const automationSummary = query({
+  args: {},
+  returns: v.object({
+    pending: v.number(),
+    dispatching: v.number(),
+    claimed: v.number(),
+    failed: v.number(),
+    unresolvedErrors: v.number(),
+  }),
+  handler: async (ctx) => {
+    await requireAdmin(ctx);
+    const count = async (
+      status: "pending" | "dispatching" | "claimed" | "failed",
+    ) =>
+      (
+        await ctx.db
+          .query("automationEvents")
+          .withIndex("by_status_next", (q) => q.eq("status", status))
+          .take(SUMMARY_CAP)
+      ).length;
+    const [pending, dispatching, claimed, failed, unresolved] =
+      await Promise.all([
+        count("pending"),
+        count("dispatching"),
+        count("claimed"),
+        count("failed"),
+        ctx.db
+          .query("workflowErrors")
+          .withIndex("by_resolved", (q) => q.eq("resolvedAt", undefined))
+          .take(SUMMARY_CAP),
+      ]);
+    return {
+      pending,
+      dispatching,
+      claimed,
+      failed,
+      unresolvedErrors: unresolved.length,
+    };
+  },
+});
+
+/** Outbox events in one status, oldest scheduled first. No personal data. */
+export const listAutomationEvents = query({
+  args: {
+    paginationOpts: paginationOptsValidator,
+    status: automationEventStatus,
+  },
+  returns: paginationResultValidator(adminEventValidator),
+  handler: async (ctx, { paginationOpts, status }) => {
+    await requireAdmin(ctx);
+    const result = await ctx.db
+      .query("automationEvents")
+      .withIndex("by_status_next", (q) => q.eq("status", status))
+      .order("asc")
+      .paginate(clampPage(paginationOpts));
+    return { ...result, page: result.page.map(toAdminEvent) };
+  },
+});
+
+/**
+ * Puts a failed event back on the delivery schedule with a fresh set of
+ * attempts. Limited to MAX_MANUAL_RETRIES per event, so a persistently
+ * failing event cannot be retried forever. A reminder can only be retried on
+ * its own day (a reminder for an earlier day would be refused at claim).
+ */
+export const retryEvent = mutation({
+  args: { eventId: v.id("automationEvents") },
+  returns: v.null(),
+  handler: async (ctx, { eventId }) => {
+    const admin = await requireAdmin(ctx);
+    const event = await ctx.db.get("automationEvents", eventId);
+    if (event === null) throw appError("NOT_FOUND");
+    if (event.status !== "failed") {
+      throw appError("CONFLICT", "Only failed events can be retried.");
+    }
+    const manualRetries = event.manualRetries ?? 0;
+    if (manualRetries >= MAX_MANUAL_RETRIES) {
+      throw appError(
+        "CONFLICT",
+        `This event has already been retried ${MAX_MANUAL_RETRIES} times. Investigate the cause before going further.`,
+      );
+    }
+    if (event.type === "loan.overdue_reminder") {
+      const parsed = parseOverdueReminderKey(event.key);
+      if (parsed === null || parsed.reminderDate !== today()) {
+        throw appError(
+          "CONFLICT",
+          "That reminder's day has passed. Today's reminder run will cover the loan if it is still overdue.",
+        );
+      }
+    }
+    const now = Date.now();
+    await ctx.db.patch("automationEvents", eventId, {
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: now,
+      manualRetries: manualRetries + 1,
+      lastErrorCode: undefined,
+      leaseUntil: undefined,
+      claimToken: undefined,
+      updatedAt: now,
+    });
+    await writeAudit(ctx, {
+      actorId: admin._id,
+      action: "automation.event_retried",
+      targetType: "automationEvent",
+      targetId: eventId,
+      metadata: {
+        type: event.type,
+        previousError: event.lastErrorCode ?? null,
+        manualRetries: manualRetries + 1,
+      },
+    });
+    if (event.type.startsWith("request.")) {
+      await ctx.scheduler.runAfter(0, internal.automation.dispatch, {});
+    }
+    return null;
+  },
+});
+
+const workflowErrorValidator = v.object({
+  _id: v.id("workflowErrors"),
+  workflow: v.string(),
+  executionId: v.string(),
+  node: v.union(v.string(), v.null()),
+  errorCode: v.string(),
+  message: v.union(v.string(), v.null()),
+  mode: v.union(v.string(), v.null()),
+  retryOf: v.union(v.string(), v.null()),
+  eventKey: v.union(v.string(), v.null()),
+  createdAt: v.number(),
+  resolvedAt: v.union(v.number(), v.null()),
+  resolvedByName: v.union(v.string(), v.null()),
+});
+
+/** Failed n8n executions, newest first, unresolved or resolved. */
+export const listWorkflowErrors = query({
+  args: { paginationOpts: paginationOptsValidator, resolved: v.boolean() },
+  returns: paginationResultValidator(workflowErrorValidator),
+  handler: async (ctx, { paginationOpts, resolved }) => {
+    await requireAdmin(ctx);
+    const errors = resolved
+      ? ctx.db
+          .query("workflowErrors")
+          .withIndex("by_resolved", (q) => q.gt("resolvedAt", 0))
+      : ctx.db
+          .query("workflowErrors")
+          .withIndex("by_resolved", (q) => q.eq("resolvedAt", undefined));
+    const result = await errors
+      .order("desc")
+      .paginate(clampPage(paginationOpts));
+    return {
+      ...result,
+      page: await Promise.all(
+        result.page.map(async (e) => ({
+          _id: e._id,
+          workflow: e.workflow,
+          executionId: e.executionId,
+          node: e.node ?? null,
+          errorCode: e.errorCode,
+          message: e.message ?? null,
+          mode: e.mode ?? null,
+          retryOf: e.retryOf ?? null,
+          eventKey: e.eventKey ?? null,
+          createdAt: e.createdAt,
+          resolvedAt: e.resolvedAt ?? null,
+          resolvedByName:
+            e.resolvedById === undefined
+              ? null
+              : await userName(ctx, e.resolvedById),
+        })),
+      ),
+    };
+  },
+});
+
+/** Marks a workflow error as dealt with. Repeating it is a no-op. */
+export const resolveWorkflowError = mutation({
+  args: { errorId: v.id("workflowErrors") },
+  returns: v.null(),
+  handler: async (ctx, { errorId }) => {
+    const admin = await requireAdmin(ctx);
+    const error = await ctx.db.get("workflowErrors", errorId);
+    if (error === null) throw appError("NOT_FOUND");
+    if (error.resolvedAt !== undefined) return null;
+    await ctx.db.patch("workflowErrors", errorId, {
+      resolvedAt: Date.now(),
+      resolvedById: admin._id,
+    });
+    await writeAudit(ctx, {
+      actorId: admin._id,
+      action: "automation.error_resolved",
+      targetType: "workflowError",
+      targetId: errorId,
+      metadata: { workflow: error.workflow, errorCode: error.errorCode },
+    });
+    return null;
   },
 });

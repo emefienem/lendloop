@@ -61,3 +61,10 @@ export function classifyDispatchFailure(
   }
   return { code: `n8n_http_${status}`, permanent: true };
 }
+
+/**
+ * Admin retries per failed event. Each gives the event a fresh set of
+ * MAX_ATTEMPTS, so a persistently failing event can be retried by a person
+ * a few times, but not indefinitely.
+ */
+export const MAX_MANUAL_RETRIES = 3;

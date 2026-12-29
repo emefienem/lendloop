@@ -29,13 +29,37 @@ async function world() {
     name: "Bimpe Borrower",
   });
   const toolId = await insertTool(t, ownerId, { name: "Cordless drill" });
+  const { eventId, errorId } = await t.run(async (ctx) => ({
+    eventId: await ctx.db.insert("automationEvents", {
+      key: "request:fixture0000000000:request.created",
+      type: "request.created",
+      status: "failed",
+      attempts: 5,
+      lastErrorCode: "n8n_http_503",
+      createdAt: 0,
+      updatedAt: 0,
+      nextAttemptAt: 0,
+    }),
+    errorId: await ctx.db.insert("workflowErrors", {
+      workflow: "lendloop-request-notification",
+      executionId: "41",
+      errorCode: "node_failed",
+      createdAt: 0,
+    }),
+  }));
   const as = (subject: string) => t.withIdentity(identityFor(subject));
-  return { t, as, adminId, ownerId, borrowerId, toolId };
+  const ids = { userId: ownerId, toolId, eventId, errorId };
+  return { t, as, adminId, ownerId, borrowerId, toolId, eventId, errorId, ids };
 }
 
 type Call = (
   t: ReturnType<TestConvex["withIdentity"]> | TestConvex,
-  ids: { userId: Id<"users">; toolId: Id<"tools"> },
+  ids: {
+    userId: Id<"users">;
+    toolId: Id<"tools">;
+    eventId: Id<"automationEvents">;
+    errorId: Id<"workflowErrors">;
+  },
 ) => Promise<unknown>;
 
 // Every admin function, called with valid arguments.
@@ -48,6 +72,14 @@ const ADMIN_CALLS: Record<string, Call> = {
   setTrusted: (c, { userId }) =>
     c.mutation(api.admin.setTrusted, { userId, trusted: true }),
   listAudit: (c) => c.query(api.admin.listAudit, page),
+  automationSummary: (c) => c.query(api.admin.automationSummary, {}),
+  listAutomationEvents: (c) =>
+    c.query(api.admin.listAutomationEvents, { ...page, status: "failed" }),
+  retryEvent: (c, { eventId }) => c.mutation(api.admin.retryEvent, { eventId }),
+  listWorkflowErrors: (c) =>
+    c.query(api.admin.listWorkflowErrors, { ...page, resolved: false }),
+  resolveWorkflowError: (c, { errorId }) =>
+    c.mutation(api.admin.resolveWorkflowError, { errorId }),
 };
 
 describe("admin authorization", () => {
@@ -60,23 +92,17 @@ describe("admin authorization", () => {
   it.each(Object.entries(ADMIN_CALLS))(
     "%s refuses anonymous callers",
     async (_name, call) => {
-      const { t, ownerId, toolId } = await world();
-      await expectAppError(
-        call(t, { userId: ownerId, toolId }),
-        "UNAUTHENTICATED",
-      );
+      const { t, ids } = await world();
+      await expectAppError(call(t, ids), "UNAUTHENTICATED");
     },
   );
 
   it.each(Object.entries(ADMIN_CALLS))(
     "%s refuses normal users",
     async (_name, call) => {
-      const { t, as, ownerId, toolId } = await world();
+      const { t, as, ownerId, toolId, eventId, errorId, ids } = await world();
       // Including the tool's owner, acting on their own tool and themselves.
-      await expectAppError(
-        call(as("user_owner"), { userId: ownerId, toolId }),
-        "FORBIDDEN",
-      );
+      await expectAppError(call(as("user_owner"), ids), "FORBIDDEN");
       // Nothing changed.
       expect(
         await t.run((ctx) => ctx.db.get("tools", toolId)),
@@ -84,14 +110,20 @@ describe("admin authorization", () => {
       expect(
         (await t.run((ctx) => ctx.db.get("users", ownerId)))?.isTrusted,
       ).toBe(false);
+      expect(
+        (await t.run((ctx) => ctx.db.get("automationEvents", eventId)))?.status,
+      ).toBe("failed");
+      expect(
+        await t.run((ctx) => ctx.db.get("workflowErrors", errorId)),
+      ).not.toHaveProperty("resolvedAt");
     },
   );
 
   it.each(Object.entries(ADMIN_CALLS))(
     "%s works for admins",
     async (_name, call) => {
-      const { as, ownerId, toolId } = await world();
-      await call(as("user_admin"), { userId: ownerId, toolId });
+      const { as, ids } = await world();
+      await call(as("user_admin"), ids);
     },
   );
 });
@@ -134,9 +166,9 @@ describe("admin.removeTool", () => {
         "request.declined",
       ]);
     }
-    const events = await t.run((ctx) =>
-      ctx.db.query("automationEvents").take(10),
-    );
+    const events = (
+      await t.run((ctx) => ctx.db.query("automationEvents").take(10))
+    ).filter((e) => e.requestId !== undefined); // ignore the world() fixture
     expect(events.map((e) => e.key).sort()).toEqual(
       requestIds.map((id) => `request:${id}:request.declined`).sort(),
     );
